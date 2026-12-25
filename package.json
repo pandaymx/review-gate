@@ -1,0 +1,29 @@
+{
+  "name": "review-gate",
+  "version": "0.1.0",
+  "private": false,
+  "license": "LicenseRef-MITNC-1.0",
+  "type": "module",
+  "description": "Zero-dependency self-hosted AI PR merge gate for Forgejo & Gitea with 3-tier smart re-review, round-based visual comments, pluggable runners, and a live SSE Mission Control dashboard.",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "review-gate": "./bin/review-gate.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "scripts": {
+    "serve": "bun run bin/review-gate.ts serve",
+    "demo": "bun run bin/review-gate.ts demo",
+    "cli": "bun run bin/review-gate.ts",
+    "sync:assets": "bun run scripts/embed-assets.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test",
+    "test:node": "node --test test/*.test.ts",
+    "build:binary": "bun run scripts/embed-assets.ts && bun build --compile bin/review-gate.ts --outfile dist/review-gate"
+  }
+}

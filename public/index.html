@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Review Gate — Live PR Merge Gate Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" id="serviceDot" title="Service status"></div>
+        <div>
+          <h1 id="brandTitle">Review Gate</h1>
+          <p class="subtitle">Live AI PR review progress · 3-tier re-review &amp; report center</p>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span class="pill pill-demo" id="demoBadge" hidden>DEMO MODE</span>
+        <span class="pill pill-sse" id="sseBadge">SSE connecting…</span>
+        <span class="pill" id="runnerBadge">Runner: -</span>
+        <span class="pill" id="policyBadge">Policy: -</span>
+        <button class="btn btn-ghost" id="btnRefreshOpenPrs" type="button">Refresh Open PRs</button>
+        <button class="btn btn-primary" id="btnOpenTrigger" type="button">Trigger Review</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- Live Mission Control -->
+      <section class="card live-card" id="liveSection">
+        <div class="card-head">
+          <h2>Live Mission Control</h2>
+          <span class="muted" id="lastUpdateText">Waiting for data…</span>
+        </div>
+        <div id="liveBody"></div>
+      </section>
+
+      <!-- KPI Cards -->
+      <section class="kpi-grid" id="kpiGrid">
+        <div class="card kpi-card">
+          <div class="kpi-label">Total Reviews</div>
+          <div class="kpi-value" id="kpiTotalRuns">0</div>
+          <div class="kpi-sub" id="kpiRunsBreakdown">Live 0 · Dry-run 0</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-label">Success Rate</div>
+          <div class="kpi-value" id="kpiSuccessRate">-</div>
+          <div class="kpi-sub" id="kpiSuccessSub">Completed 0 · Failed 0</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-label">Avg / P90 Duration</div>
+          <div class="kpi-value" id="kpiAvgDuration">-</div>
+          <div class="kpi-sub" id="kpiP90Duration">P90: -</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-label">Total Findings</div>
+          <div class="kpi-value" id="kpiTotalIssues">0</div>
+          <div class="kpi-sub" id="kpiIssuesBreakdown">B:0 H:0 M:0 L:0</div>
+        </div>
+        <div class="card kpi-card kpi-verdict">
+          <div class="kpi-label">Verdict Distribution</div>
+          <div class="verdict-bar" id="verdictBar"></div>
+          <div class="kpi-sub" id="verdictLegend">APPROVE 0 · COMMENT 0 · REQ_CHG 0</div>
+        </div>
+      </section>
+
+      <!-- Trend + Repo Breakdown -->
+      <section class="split-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2>14-Day Review &amp; Risk Trend</h2>
+            <span class="legend">
+              <i class="lg lg-runs"></i>Reviews
+              <i class="lg lg-risks"></i>Blocker/High hits
+            </span>
+          </div>
+          <div class="chart-wrap" id="trendChart"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Repository Breakdown</h2>
+            <span class="muted" id="repoCountText">0 repositories</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Repository</th>
+                  <th>Runs</th>
+                  <th>Avg Time</th>
+                  <th>B/H/M/L</th>
+                  <th>Last Run</th>
+                </tr>
+              </thead>
+              <tbody id="repoStatsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Open PRs -->
+      <section class="card">
+        <div class="card-head">
+          <h2 id="openPrsHeading">Open PRs</h2>
+          <span class="muted" id="openPrCountText">Loading…</span>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>PR</th>
+                <th>Title</th>
+                <th>Branches</th>
+                <th>Head SHA</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="openPrsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- History Table -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Review History</h2>
+          <div class="filters">
+            <select id="filterRepo">
+              <option value="">All repositories</option>
+            </select>
+            <select id="filterVerdict">
+              <option value="">All verdicts</option>
+              <option value="APPROVE">APPROVE</option>
+              <option value="COMMENT">COMMENT</option>
+              <option value="REQUEST_CHANGES">REQUEST_CHANGES</option>
+              <option value="FAILED">FAILED</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>PR</th>
+                <th>SHA</th>
+                <th>Source / Mode</th>
+                <th>Verdict</th>
+                <th>Findings (B/H/M/L)</th>
+                <th>Duration</th>
+                <th>Comment / Alert</th>
+                <th>Report</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Report Drawer -->
+  <div class="drawer-backdrop" id="reportBackdrop" hidden></div>
+  <aside class="drawer" id="reportDrawer" hidden aria-label="Review report reader">
+    <div class="drawer-head">
+      <div>
+        <h3 id="drawerTitle">Review Report</h3>
+        <div class="muted" id="drawerSubtitle"></div>
+      </div>
+      <div class="drawer-actions">
+        <a class="btn btn-ghost" id="drawerPrLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Open PR</a>
+        <button class="btn btn-ghost" id="btnCopyMarkdown" type="button">Copy Markdown</button>
+        <button class="btn btn-ghost" id="btnCloseDrawer" type="button">Close</button>
+      </div>
+    </div>
+    <div class="drawer-body markdown-body" id="drawerContent"></div>
+  </aside>
+
+  <!-- Manual Trigger Modal -->
+  <div class="modal-backdrop" id="triggerModal" hidden>
+    <div class="modal">
+      <div class="card-head">
+        <h3>Trigger PR Review</h3>
+        <button class="btn btn-ghost" id="btnCloseTrigger" type="button">✕</button>
+      </div>
+      <form id="triggerForm" class="form-stack">
+        <label>
+          <span>Repository (short name or <code>owner/repo</code>)</span>
+          <input id="triggerRepo" type="text" required placeholder="acme/api-gateway" list="repoSuggestions" />
+          <datalist id="repoSuggestions"></datalist>
+        </label>
+        <label>
+          <span>PR Number</span>
+          <input id="triggerPr" type="number" min="1" required placeholder="42" />
+        </label>
+        <label>
+          <span>Review Mode</span>
+          <select id="triggerMode">
+            <option value="auto">auto (3-tier smart)</option>
+            <option value="incremental">incremental (delta only)</option>
+            <option value="full">full (ignore cache)</option>
+          </select>
+        </label>
+        <label class="checkbox-row">
+          <input id="triggerDryRun" type="checkbox" checked />
+          <span>Dry-run mode (generate report &amp; stream live progress without mutating PR)</span>
+        </label>
+        <div class="form-error" id="triggerError" hidden></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="btnCancelTrigger" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Queue Review</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
