@@ -230,7 +230,7 @@ export type CommentPlacementDecision = {
 export type FormalReviewDecision = {
   action: 'noop' | 'skipped_self_pr' | 'noop_already_requested' | 'request_changes' | 'unblock_approve';
   reason: string;
-  event?: 'REQUEST_CHANGES' | 'APPROVE';
+  event?: 'REQUEST_CHANGES' | 'APPROVED';
   priorReviewId?: number | string | null;
 };
 

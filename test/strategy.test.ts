@@ -6,6 +6,7 @@ import {
   decideReviewStrategy,
   ensureReviewSummaryBlock,
   mapVerdictToCommitStatus,
+  normalizeForgejoReviewEvent,
   parseReviewReportSummary,
 } from '../src/strategy.ts';
 
@@ -48,19 +49,18 @@ test('decideFormalReviewAction handles disabled, self-PR, dedup, request_changes
     'noop_already_requested',
   );
 
-  assert.equal(
-    decideFormalReviewAction({
-      enabled: true,
-      verdict: 'APPROVE',
-      botLogin: 'review-bot',
-      prAuthor: 'alice',
-      existingReviews: [
-        { id: 2, user: { login: 'review-bot' }, state: 'REQUEST_CHANGES', commit_id: '111111111111' },
-      ],
-      headSha: '222222222222',
-    }).action,
-    'unblock_approve',
-  );
+  const unblock = decideFormalReviewAction({
+    enabled: true,
+    verdict: 'APPROVE',
+    botLogin: 'review-bot',
+    prAuthor: 'alice',
+    existingReviews: [
+      { id: 2, user: { login: 'review-bot' }, state: 'REQUEST_CHANGES', commit_id: '111111111111' },
+    ],
+    headSha: '222222222222',
+  });
+  assert.equal(unblock.action, 'unblock_approve');
+  assert.equal(unblock.event, 'APPROVED');
 
   assert.equal(
     decideFormalReviewAction({
@@ -195,4 +195,13 @@ test('mapVerdictToCommitStatus, parseReviewReportSummary, ensureReviewSummaryBlo
     buildReviewTargetUrl('', { fallbackUrl: 'https://git.example.com/acme/repo/pulls/1' }),
     'https://git.example.com/acme/repo/pulls/1',
   );
+});
+
+test('normalizeForgejoReviewEvent maps APPROVE to APPROVED for Forgejo API', () => {
+  assert.equal(normalizeForgejoReviewEvent('APPROVE'), 'APPROVED');
+  assert.equal(normalizeForgejoReviewEvent('approve'), 'APPROVED');
+  assert.equal(normalizeForgejoReviewEvent('APPROVED'), 'APPROVED');
+  assert.equal(normalizeForgejoReviewEvent('REQUEST_CHANGES'), 'REQUEST_CHANGES');
+  assert.equal(normalizeForgejoReviewEvent('COMMENT'), 'COMMENT');
+  assert.equal(normalizeForgejoReviewEvent(''), 'COMMENT');
 });

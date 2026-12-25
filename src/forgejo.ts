@@ -10,7 +10,7 @@ import {
 } from './comment.ts';
 import { truncateDiffByFile } from './diff.ts';
 import { isAlreadyReviewed, readState } from './store.ts';
-import { decideFormalReviewAction } from './strategy.ts';
+import { decideFormalReviewAction, normalizeForgejoReviewEvent } from './strategy.ts';
 import type {
   CommitStatusState,
   CompareDelta,
@@ -728,7 +728,7 @@ export async function postIdempotentComment(
     }
   }
 
-  let reviewRes: { id?: number } | null = null;
+  let reviewRes: { id?: number; state?: string } | null = null;
   let reviewAction = 'noop';
   let reviewReason = submitReview ? '' : 'disabled';
   if (submitReview) {
@@ -742,18 +742,39 @@ export async function postIdempotentComment(
       cfg,
       `${base}/pulls/${num}/reviews`,
     );
+    const reviewList = Array.isArray(existingReviews) ? existingReviews : [];
     const decision = decideFormalReviewAction({
       enabled: true,
       verdict,
       botLogin,
       prAuthor: resolvedPrAuthor,
-      existingReviews: Array.isArray(existingReviews) ? existingReviews : [],
+      existingReviews: reviewList,
       headSha,
     });
     reviewAction = decision.action;
     reviewReason = decision.reason;
 
     const shortSha = headSha.slice(0, 8) || 'HEAD';
+    if (decision.action === 'request_changes' || decision.action === 'unblock_approve') {
+      const normBot = botLogin.trim().toLowerCase();
+      const stalePending = reviewList.filter((r) => (
+        r
+        && !r.dismissed
+        && r.id
+        && normBot
+        && String(r.user?.login || '').trim().toLowerCase() === normBot
+        && String(r.state || '').trim().toUpperCase() === 'PENDING'
+      ));
+      for (const p of stalePending) {
+        try {
+          await forgejoApi(cfg, `${base}/pulls/${num}/reviews/${p.id}`, { method: 'DELETE' });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[forgejo] failed to delete stale PENDING review #${p.id} on ${fullRepo}#${num}: ${msg}`);
+        }
+      }
+    }
+
     if (decision.action === 'request_changes') {
       const reviewBody = [
         `Automated review (\`${shortSha}\`) found blocking or high-severity issues (**REQUEST_CHANGES**). Merge is locked by gate policy.`,
@@ -762,7 +783,7 @@ export async function postIdempotentComment(
         '- Push a new commit after addressing the findings to trigger automatic re-review and unlock.',
         '- Repository Owners may click **Dismiss review** to bypass in an emergency.',
       ].join('\n');
-      reviewRes = await forgejoApi<{ id?: number }>(cfg, `${base}/pulls/${num}/reviews`, {
+      reviewRes = await forgejoApi<{ id?: number; state?: string }>(cfg, `${base}/pulls/${num}/reviews`, {
         method: 'POST',
         body: {
           body: reviewBody,
@@ -773,14 +794,18 @@ export async function postIdempotentComment(
     } else if (decision.action === 'unblock_approve') {
       const note = verdict === 'COMMENT' ? ' (non-blocking notes remain in the summary comment)' : '';
       const reviewBody = `Automated re-review (\`${shortSha}\`) verified previous blocking issues are resolved${note}. Prior \`REQUEST_CHANGES\` lock lifted.`;
-      reviewRes = await forgejoApi<{ id?: number }>(cfg, `${base}/pulls/${num}/reviews`, {
+      reviewRes = await forgejoApi<{ id?: number; state?: string }>(cfg, `${base}/pulls/${num}/reviews`, {
         method: 'POST',
         body: {
           body: reviewBody,
           commit_id: headSha || undefined,
-          event: 'APPROVE',
+          event: 'APPROVED',
         },
       });
+    }
+
+    if (reviewRes && String(reviewRes.state || '').trim().toUpperCase() === 'PENDING') {
+      console.warn(`[forgejo] unexpected PENDING state for review #${reviewRes.id ?? '-'} on ${fullRepo}#${num} (action=${decision.action})`);
     }
   }
 
@@ -820,7 +845,7 @@ export async function postPullReview(
   const payload = {
     body: reviewPayload.body || '',
     commit_id: reviewPayload.commit_id || undefined,
-    event: reviewPayload.event || 'COMMENT',
+    event: normalizeForgejoReviewEvent(reviewPayload.event || 'COMMENT'),
     comments: Array.isArray(reviewPayload.comments) ? reviewPayload.comments : [],
   };
   if (dryRun) {

@@ -208,6 +208,13 @@ export type ExistingReviewLike = {
   commit_id?: string;
 };
 
+export function normalizeForgejoReviewEvent(event: string): string {
+  const norm = String(event || '').trim().toUpperCase();
+  if (!norm) return 'COMMENT';
+  if (norm === 'APPROVE') return 'APPROVED';
+  return norm;
+}
+
 export function decideFormalReviewAction({
   enabled = false,
   verdict = 'COMMENT',
@@ -271,7 +278,7 @@ export function decideFormalReviewAction({
     if (latestDecisive && latestState === 'REQUEST_CHANGES') {
       return {
         action: 'unblock_approve',
-        event: 'APPROVE',
+        event: 'APPROVED',
         reason: normVerdict === 'APPROVE' ? 'resolved_approved' : 'resolved_non_blocking_comments',
         priorReviewId: latestDecisive.id ?? null,
       };
