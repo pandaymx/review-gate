@@ -41,7 +41,7 @@ flowchart LR
   - 默认首页 **Overview（工作台首页）** 聚合 Open PR、Code Gate 引擎实时状态、Release Gate 规则、**待处理优先队列**（生产 PR、上线后漂移告警、代码阻塞项），并提供一键跳转至双控制台的快捷动态流。
 - **6 阶段闭环生产发布流水线（v0.3.0）**：
   - 每次发布执行均在 `data/release_runs.json` 中追踪 `发版体检 → 人工审批 → 合并触发 → 部署流水线 → 线上验活 → 闭环回执`，并通过 SSE（`release_preflight`、`release_run`）实时推送。
-  - 按 `merge_commit_sha` 精准匹配 Forgejo Actions `runs` / `tasks`，执行上线后只读 HTTP 与 JSON 字段基线漂移探针（`postDeployChecks[]`），并向 `data/release_audit.jsonl` 追加不可变的 `recordType: "closure"` 闭环回执。
+  - 按 `merge_commit_sha` 精准匹配 Forgejo/Gitea Actions `runs` / `tasks`（兼容 Gitea 1.22 的 `404` 降级）或 GitLab `/pipelines` + `/jobs`，执行上线后只读 HTTP 与 JSON 字段基线漂移探针（`postDeployChecks[]`），并向 `data/release_audit.jsonl` 追加不可变的 `recordType: "closure"` 闭环回执。
   - 暴露 `GET /api/v1/release/runs` 与 `POST /api/v1/release/sync` 接口（均受 LAN / Tailscale 内网访问校验保护）。
   - 审批弹窗提供显式执行模式选择（**审批并执行** vs **仅记录人工审批**）及可见 PR 编号校验。
 - **实时 SSE 任务控制台工作台（Tailwind CSS v4 · 浅/暗双主题 · EN/中文）**：
@@ -85,7 +85,7 @@ node bin/review-gate.ts demo
 
 > 提示：你也可以直接前往 [GitHub Releases](https://github.com/pandaymx/review-gate/releases) 下载 Linux x64 / macOS arm64 预编译单二进制可执行文件，免装运行时直接运行。
 
-## 生产环境部署（Forgejo / Gitea）
+## 生产环境部署（Forgejo / Gitea / GitLab）
 
 1. 复制 `.env.example` 为 `.env`，并填入机器人 Token、Webhook 密钥与 Runner 配置：
    ```bash
@@ -222,10 +222,10 @@ https://pr-review.example.com {
 review-gate serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
 review-gate demo           [--port <n>] [--host <h>] [--data-dir <dir>]
 review-gate list-open      [--org <org>] [--repos r1,r2]
-review-gate fetch          --repo <owner/repo|url> [--pr <num>] [--provider forgejo|github]
-review-gate fetch-delta    --repo <owner/repo|url> --base <sha> --head <sha>
-review-gate plan-strategy  --repo <owner/repo|url> --pr <num> [--mode auto|incremental|full]
-review-gate post-comment   --repo <owner/repo|url> --pr <num> --body-file <md> [--submit-review] [--dry-run]
+review-gate fetch          --repo <owner/repo|group/sub/project|url> [--pr <num>] [--provider forgejo|gitea|gitlab|github]
+review-gate fetch-delta    --repo <owner/repo|group/sub/project|url> --base <sha> --head <sha>
+review-gate plan-strategy  --repo <owner/repo|group/sub/project|url> --pr <num> [--mode auto|incremental|full]
+review-gate post-comment   --repo <owner/repo|group/sub/project|url> --pr <num> --body-file <md> [--submit-review] [--provider forgejo|gitea|gitlab|github] [--dry-run]
 review-gate preview-visual --repo <owner/repo|url> --pr <num> --body-file <md>
 review-gate post-review    --repo <owner/repo|url> --pr <num> --review-json <json> [--dry-run]
 review-gate post-status    --repo <owner/repo|url> --sha <sha> --state <pending|success|failure|error|warning>

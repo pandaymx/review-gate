@@ -41,7 +41,7 @@ flowchart LR
   - Default **Overview** landing tab unifying Open PRs, live Code Gate engine status, Release Gate rules, **Action Required** priority triage (production PRs, post-deploy drift alerts, blocking code reviews), and quick feeds into both consoles.
 - **6-Stage Closed-Loop Release Pipeline (v0.3.0)**:
   - Every release execution tracks `Preflight → Approval → Trigger → Pipeline → Live Verify → Closed Audit` in `data/release_runs.json` with live SSE streaming (`release_preflight`, `release_run`).
-  - Matches Forgejo Actions `runs` / `tasks` by `merge_commit_sha`, executes post-deploy read-only HTTP & JSON-field baseline drift probes (`postDeployChecks[]`), and appends immutable `recordType: "closure"` receipts to `data/release_audit.jsonl`.
+  - Matches Forgejo/Gitea Actions `runs` / `tasks` (with graceful `404` fallback on Gitea 1.22) or GitLab `/pipelines` + `/jobs` by `merge_commit_sha`, executes post-deploy read-only HTTP & JSON-field baseline drift probes (`postDeployChecks[]`), and appends immutable `recordType: "closure"` receipts to `data/release_audit.jsonl`.
   - Exposes `GET /api/v1/release/runs` and `POST /api/v1/release/sync` (both guarded by LAN/Tailscale internal access checks).
   - Approval modal provides an explicit execution mode selector (`Approve & Execute` vs `Record Manual Approval Only`) and visible PR number validation.
 - **Live SSE Mission Control Workbench (Tailwind CSS v4 · Light/Dark · EN/中文)**:
@@ -83,7 +83,9 @@ node bin/review-gate.ts demo
 
 Open `http://127.0.0.1:48097` and click **Dry-Run** on `acme/api-gateway#42` to watch the live SSE progress pipeline.
 
-## Production Setup (Forgejo / Gitea)
+> Tip: You can also download prebuilt standalone Linux x64 / macOS arm64 binaries directly from [GitHub Releases](https://github.com/pandaymx/review-gate/releases) with zero runtime installation required.
+
+## Production Setup (Forgejo / Gitea / GitLab)
 
 1. Copy `.env.example` to `.env` and fill in your bot token, webhook secret, and runner settings:
    ```bash
@@ -220,10 +222,10 @@ Keep high-frequency PR reviews and high-risk production approvals inside **one s
 review-gate serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
 review-gate demo           [--port <n>] [--host <h>] [--data-dir <dir>]
 review-gate list-open      [--org <org>] [--repos r1,r2]
-review-gate fetch          --repo <owner/repo|url> [--pr <num>] [--provider forgejo|github]
-review-gate fetch-delta    --repo <owner/repo|url> --base <sha> --head <sha>
-review-gate plan-strategy  --repo <owner/repo|url> --pr <num> [--mode auto|incremental|full]
-review-gate post-comment   --repo <owner/repo|url> --pr <num> --body-file <md> [--submit-review] [--dry-run]
+review-gate fetch          --repo <owner/repo|group/sub/project|url> [--pr <num>] [--provider forgejo|gitea|gitlab|github]
+review-gate fetch-delta    --repo <owner/repo|group/sub/project|url> --base <sha> --head <sha>
+review-gate plan-strategy  --repo <owner/repo|group/sub/project|url> --pr <num> [--mode auto|incremental|full]
+review-gate post-comment   --repo <owner/repo|group/sub/project|url> --pr <num> --body-file <md> [--submit-review] [--provider forgejo|gitea|gitlab|github] [--dry-run]
 review-gate preview-visual --repo <owner/repo|url> --pr <num> --body-file <md>
 review-gate post-review    --repo <owner/repo|url> --pr <num> --review-json <json> [--dry-run]
 review-gate post-status    --repo <owner/repo|url> --sha <sha> --state <pending|success|failure|error|warning>
@@ -246,6 +248,7 @@ docker run --rm -p 48097:48097 --env-file .env -v $(pwd)/data:/data review-gate
 bun install
 bun run build:css
 bun run sync:assets
+bun run build:pages
 bun run typecheck
 bun test
 node --test test/*.test.ts
