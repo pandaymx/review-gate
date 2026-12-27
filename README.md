@@ -1,5 +1,7 @@
 # review-gate
 
+**[Live Interactive Demo (GitHub Pages)](https://pandaymx.github.io/review-gate/)** — browser-side static sandbox seeded with the exact same demo dataset (`Overview`, `Code Gate`, `Release Gate`, 6-stage pipelines & drift alerts; zero backend required).
+
 **Zero-runtime-dependency, self-hosted AI PR review & production release gate for Forgejo & Gitea** — combining a **Code Gate** (3-tier smart re-review, round-based collapsible PR comments, formal lock/unlock, pluggable runners, live SSE dashboard) with a hard-isolated **Release Gate** (declarative production-impact badges, read-only preflight checks, exact target-phrase approval guard, optional approval token, and append-only JSONL audit ledger).
 
 Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs: runs directly on **Bun** or **Node.js 22.18+/24+**, and compiles into a single self-contained binary with embedded UI assets.
@@ -207,4 +209,4 @@ Licensed under **`MITNC-1.0`** (`LicenseRef-MITNC-1.0`). See [LICENSE](./LICENSE
 - **Code Gate（AI PR 审阅）**：三层智能复审（`carry_forward` / `incremental` / `full`）、轮次折叠评论、正式锁/解锁合并与多 Runner 插拔（OpenAI 兼容接口 / 通用 CLI / Antigravity CLI / 离线 Mock）。
 - **Release Gate（生产发布门禁与审批，硬隔离）**：通过 `release-gate.json` 声明生产规则并自动给命中的 PR 打上 **`PROD · <target>`** 警示标；内置只读预检探针（阻断/验收 Issue、`sql-migrations` 破坏性 DDL 扫描、HTTP 产物探活、SonarQube 质量门禁、自定义 `command` 钩子）；执行合并或部署前强制校验目标名称二次确认、可选 `RELEASE_APPROVAL_TOKEN` 与 `NO_GO` 显式豁免，全部操作写入不可变 `release_audit.jsonl`。
 - **v0.3.0 统一总览工作台与 6 阶段闭环流水线**：默认首页 `Overview` 聚合待处理生产 PR、漂移告警与代码阻塞项；发布执行全链路追踪 `Preflight → Approval → Trigger → Pipeline → Live Verify → Closed Audit`（支持 Forgejo Actions Jobs 跟踪、JSON 字段基准源漂移比对、`release_preflight` / `release_run` SSE 推送及 `GET /api/v1/release/runs`、`POST /api/v1/release/sync`）。
-- **10 秒离线体验**：运行 `bun run demo`（或 `node bin/review-gate.ts demo`）即可体验双分区工作台。
+- **10 秒离线体验**：运行 `bun run demo`（或 `node bin/review-gate.ts demo`）即可体验双分区工作台；也可直接打开 **[GitHub Pages 在线交互演示](https://pandaymx.github.io/review-gate/)**（纯浏览器静态沙箱，无需安装或 API Key）。

@@ -21,6 +21,7 @@
     "demo": "bun run bin/review-gate.ts demo",
     "cli": "bun run bin/review-gate.ts",
     "sync:assets": "bun run scripts/embed-assets.ts",
+    "build:pages": "bun run scripts/build-pages.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test",
     "test:node": "node --test test/*.test.ts",
