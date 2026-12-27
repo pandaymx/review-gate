@@ -1,0 +1,209 @@
+# review-gate
+
+[English](./README.md) | 简体中文
+
+**[在线交互演示（GitHub Pages · 中文模式）](https://pandaymx.github.io/review-gate/?lang=zh)** — 纯浏览器静态沙箱，内置与本地演示完全一致的数据集（工作台首页、Code Gate 审阅收件箱、Release Gate 6 阶段发布闭环与基线漂移告警，无需后端或 API Key）。
+
+**面向 Forgejo 与 Gitea 的零运行时依赖、自托管 AI PR 审阅与生产发布门禁** — 将 **Code Gate**（三层智能复审、按轮次折叠的 PR 评论、正式锁/解锁合并、可插拔 Runner、实时 SSE 控制台）与硬隔离的 **Release Gate**（声明式生产影响警示标、只读发版预检、精确目标名二次确认、可选审批令牌及仅追加 JSONL 审计账本）整合在同一套工作台中。
+
+基于 **TypeScript（可擦除语法）** 与标准 `node:*` / Web API 构建：可直接在 **Bun** 或 **Node.js 22.18+/24+** 上运行，也支持编译为内嵌全部前端静态资源的单一独立可执行文件。
+
+## 架构概览
+
+```mermaid
+flowchart LR
+  Forgejo["Forgejo / Gitea Webhook"] -->|"HMAC SHA-256"| Gate["review-gate 服务"]
+  Gate --> Code["Code Gate\n（三层智能 PR 审阅）"]
+  Gate --> Release["Release Gate\n（生产发版体检与审批）"]
+  Code --> Runner["可插拔 Runner\n（openai-compatible / command / agy / mock）"]
+  Code --> Comment["轮次可视化 PR 评论\n+ Commit Status 锁/解锁"]
+  Release --> Probes["只读预检探针\n（issues / sql-ddl / http / sonar / command）"]
+  Probes --> Decision["GO / CONDITIONAL_GO / NO_GO"]
+  Decision -->|"精确目标名确认 + 审计"| Action["合并 PR / 触发部署工作流"]
+  Gate -->|"SSE /api/v1/stream"| UI["双分区控制台\n（LAN / Tailscale 访问控制）"]
+```
+
+## 核心能力
+
+- **三层智能复审**（`carry_forward` / `incremental` / `full`）：
+  - `carry_forward`：机器人提交的纯格式化/文档跟进提交直接沿用上一轮审阅结论，零 LLM Token 消耗。
+  - `incremental`：小幅增量改动（最多 15 个提交 / 20 个文件 / 60 KB）执行增量复审，先核验历史缺陷是否修复，再审查新增行。
+  - `full`：首次审阅、Rebase / 强推分支、缺失基线报告或超大改动自动回退为全量审阅。
+- **真正的合并门禁闭环**：
+  - 回写 `pending` → `success` / `failure` / `error` Commit Status 检查（受限于 140 字符长度，并附带工作台报告深链 URL）。
+  - 存在阻塞性缺陷时提交正式 `REQUEST_CHANGES`；自动跳过自提 PR 以避免 `422`；对重复推送自动去重；问题修复后自动提交 `APPROVE` 解除自身先前的阻塞锁。
+  - 提供面向仓库 Owner 的审计级 `override-pass` 人工豁免通道。
+- **轮次可视化 PR 评论**：
+  - 同一 SHA 重跑时原地更新当前评论（`PATCH`）。
+  - 推送新 SHA 时发布新的 Round `N` 报告（附 `B 1→0` 变更汇总），并将上一轮评论归档进可折叠的 `<details>` 区块。
+  - 自动将 `` `path/to/file.ext:line` `` 引用转为对应提交的精确行号超链，渲染风险进度条，并自动折叠冗长的 `Medium`/`Low` 段落。
+- **统一总览工作台（v0.3.0）**：
+  - 默认首页 **Overview（工作台首页）** 聚合 Open PR、Code Gate 引擎实时状态、Release Gate 规则、**待处理优先队列**（生产 PR、上线后漂移告警、代码阻塞项），并提供一键跳转至双控制台的快捷动态流。
+- **6 阶段闭环生产发布流水线（v0.3.0）**：
+  - 每次发布执行均在 `data/release_runs.json` 中追踪 `发版体检 → 人工审批 → 合并触发 → 部署流水线 → 线上验活 → 闭环回执`，并通过 SSE（`release_preflight`、`release_run`）实时推送。
+  - 按 `merge_commit_sha` 精准匹配 Forgejo Actions `runs` / `tasks`，执行上线后只读 HTTP 与 JSON 字段基线漂移探针（`postDeployChecks[]`），并向 `data/release_audit.jsonl` 追加不可变的 `recordType: "closure"` 闭环回执。
+  - 暴露 `GET /api/v1/release/runs` 与 `POST /api/v1/release/sync` 接口（均受 LAN / Tailscale 内网访问校验保护）。
+  - 审批弹窗提供显式执行模式选择（**审批并执行** vs **仅记录人工审批**）及可见 PR 编号校验。
+- **实时 SSE 任务控制台工作台（Tailwind CSS v4 · 浅/暗双主题 · EN/中文）**：
+  - 基于 **Tailwind CSS v4** 编译为单一离线样式文件（`public/styles.css`，保持 `"dependencies": {}` 零运行时依赖）的可折叠侧边栏 6 视图工作台（`Workspace Home`、`Review Inbox` 主从分栏、`Live Monitor`、`Insights`、`Review Ledger`、`Release Gate`）。
+  - 支持 **浅色工作台 / 暗黑石墨** 双主题及 **EN / 中文** 一键双语切换，偏好自动持久化至 `localStorage`。
+  - 内置 6 阶段实时进度环、带悬浮提示的 14 天 SVG 趋势图、可点击的仓库健康度卡片、支持本地持久化的缺陷处置与检查清单，以及 HTML 安全转义的 Markdown 报告阅读器。
+- **可插拔零依赖 Runner**：
+  - `openai-compatible`：原生 `fetch` 直连 OpenAI、DeepSeek、Ollama、vLLM 或 Gemini OpenAI 兼容接口（回环或内网地址如本地 Ollama 可留空 API Key）。
+  - `command`：通用 Shell 命令适配器，提供安全的 POSIX 单引号转义占位符（`{promptFile}`、`{reportPath}`、`{repo}`、`{pr}`、`{headSha}`、`{mode}`、`{timeoutSeconds}`、`{repoDir}`、`{deltaPath}`）与 `RG_*` 环境变量。
+  - `agy`：原生 Antigravity CLI 适配器，实时追踪日志轮次与 Worker 进展。
+  - `mock`：确定性离线 Runner，驱动 `review-gate demo` 与自动化测试。
+- **默认安全防护**：
+  - Webhook 通过 `crypto.timingSafeEqual` 强制校验 HMAC SHA-256（`x-forgejo-signature`、`x-gitea-signature`、`x-hub-signature-256`）。
+  - 除非显式设置 `ALLOW_PUBLIC_DASHBOARD=true`，否则控制台 HTML、静态资源、只读 API、SSE 流、报告文件及控制端点均会对 peer IP、**每一跳** `X-Forwarded-For` 以及 `X-Real-IP` 校验回环 / RFC1918 / Tailscale（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`）内网范围。
+
+## 10 秒快速体验（离线 Demo）
+
+无需 Forgejo 服务器或任何 API Key，立即可体验实时任务控制台、预置历史数据、报告抽屉与交互式 Dry-Run 队列：
+
+```bash
+# 使用 Bun
+bun run demo
+
+# 或使用 Node.js 24+
+node bin/review-gate.ts demo
+```
+
+浏览器打开 `http://127.0.0.1:48097`，对 `acme/api-gateway#42` 点击 **Dry-Run** 即可观看实时 SSE 进度流水线。
+
+> 提示：你也可以直接前往 [GitHub Releases](https://github.com/pandaymx/review-gate/releases) 下载 Linux x64 / macOS arm64 预编译单二进制可执行文件，免装运行时直接运行。
+
+## 生产环境部署（Forgejo / Gitea）
+
+1. 复制 `.env.example` 为 `.env`，并填入机器人 Token、Webhook 密钥与 Runner 配置：
+   ```bash
+   cp .env.example .env
+   ```
+2. 启动服务：
+   ```bash
+   # Bun
+   bun run serve
+
+   # Node.js 24+
+   node bin/review-gate.ts serve
+
+   # 编译为单一独立可执行文件
+   bun run build:binary
+   ./dist/review-gate serve --env ./.env
+   ```
+3. 在 Forgejo / Gitea（仓库级或组织级）配置 **Webhook**：
+   - 目标 URL：`https://<your-host>/api/v1/webhooks/forgejo/pr`
+   - 密钥（Secret）：与 `WEBHOOK_SECRET` 保持一致
+   - 触发事件：`Pull Request`、`Pull Request Synchronized`
+4. 在目标分支启用分支保护（Branch Protection）：
+   - 必需状态检查：`Review Gate`（或你自定义的 `COMMIT_STATUS_CONTEXT`）
+   - 若启用 `AUTO_REQUEST_CHANGES=true`，同时开启“拒绝审查时阻止合并（Block on rejected reviews）”
+
+## Runner 配置示例
+
+### OpenAI / DeepSeek / Ollama / Gemini（OpenAI 兼容接口）
+```env
+RUNNER_TYPE=openai-compatible
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_API_KEY=sk-...
+LLM_MODEL=gpt-4o-mini
+
+# 本地 Ollama（回环/内网地址无需填写 API Key）
+# LLM_BASE_URL=http://127.0.0.1:11434/v1
+# LLM_API_KEY=
+# LLM_MODEL=qwen2.5-coder:14b
+```
+
+### 通用 CLI 适配器（`codex` / `gemini` / 自定义脚本）
+```env
+RUNNER_TYPE=command
+RUNNER_COMMAND=codex exec --full-auto -o {reportPath} "$(cat {promptFile})"
+# RUNNER_COMMAND=gemini -p "$(cat {promptFile})" > {reportPath}
+```
+
+### Antigravity CLI
+```env
+RUNNER_TYPE=agy
+AGY_BIN=/usr/local/bin/agy
+AGY_AGENT=pr_reviewer
+AGY_MODEL=
+AGY_EFFORT=high
+```
+
+## 反向代理示例（Caddy — 仅限局域网 / Tailscale）
+
+```caddyfile
+https://pr-review.example.com {
+	@external_blocked {
+		not remote_ip 127.0.0.1 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 100.64.0.0/10 fd7a:115c:a1e0::/48 fe80::/10
+	}
+	respond @external_blocked "Forbidden" 403
+	reverse_proxy 127.0.0.1:48097 {
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+}
+```
+
+## 生产发布门禁（硬隔离）
+
+在**同一套自托管控制台**内同时管理高频 PR 审阅与高风险生产发布审批，并施加强执行护栏：
+
+1. 将 `release-gate.example.json` 复制为 `release-gate.json`（或通过 `RELEASE_POLICY_FILE` 指定路径）：
+   - 在 `productionRules[]` 中声明匹配 `repo` + `branch` / `tagPattern` 的生产规则（例如合并后自动同步边缘 CDN 的静态文档站，或基于 `v*` Tag 滚动发布的服务）。
+   - 命中规则的 Open PR 会在 **Code Gate** 中自动显示红色 **`PROD · <target>`** 警示标，支持一键跳转至 **Release Gate**。
+2. 挂载可插拔只读预检探针（`checks[]`）：
+   - `forgejo-issues`：存在未关闭的 `pre-prod` / `release-blocker` Issue 时阻断（fail）；存在 `qa:verify` Issue 时告警（warn）。
+   - `sql-migrations`：静态扫描 `DROP TABLE`、`DROP COLUMN`、`TRUNCATE TABLE`、无 `DEFAULT` 的 `ADD ... NOT NULL` 以及缺少 `CONCURRENTLY` 的锁表 `CREATE INDEX`。
+   - `http-artifact`：通过 HEAD/GET 检查已发布产物或清单的可达性。
+   - `sonar-gate`：查询 SonarQube `/api/qualitygates/project_status`。
+   - `command`：执行任意自定义只读脚本，解析返回的 JSON `{ status, summary, details }`。
+3. 人工审批安全护栏：
+   - 聚合所有探针结果为 `GO`、`CONDITIONAL_GO` 或 `NO_GO`。
+   - 执行 `merge_pr` 或 `workflow_dispatch` 前，必须手动输入**精确的目标名称**（`confirmTarget === rule.target`）、操作人与审批理由。
+   - 支持可选 `RELEASE_APPROVAL_TOKEN`（通过 `crypto.timingSafeEqual` 校验）。
+   - `NO_GO` 结论默认返回 HTTP `409` 硬阻断，除非显式开启豁免并填写不少于 10 个字符（`>= 10`）的理由。
+   - 每一次审批、驳回、Dry-Run 或豁免都会仅追加写入 `data/release_audit.jsonl`。
+
+## CLI 命令参考
+
+```text
+review-gate serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
+review-gate demo           [--port <n>] [--host <h>] [--data-dir <dir>]
+review-gate list-open      [--org <org>] [--repos r1,r2]
+review-gate fetch          --repo <owner/repo|url> [--pr <num>] [--provider forgejo|github]
+review-gate fetch-delta    --repo <owner/repo|url> --base <sha> --head <sha>
+review-gate plan-strategy  --repo <owner/repo|url> --pr <num> [--mode auto|incremental|full]
+review-gate post-comment   --repo <owner/repo|url> --pr <num> --body-file <md> [--submit-review] [--dry-run]
+review-gate preview-visual --repo <owner/repo|url> --pr <num> --body-file <md>
+review-gate post-review    --repo <owner/repo|url> --pr <num> --review-json <json> [--dry-run]
+review-gate post-status    --repo <owner/repo|url> --sha <sha> --state <pending|success|failure|error|warning>
+review-gate override-pass  --repo <owner/repo|url> --pr <num> --reason "<reason>" [--actor owner]
+review-gate notify         --repo <owner/repo|url> --pr <num> --verdict <v> --severity <INFO|WARNING|CRITICAL>
+review-gate release-check  --rule <id> [--policy <file>] [--pr <num>] [--ref <ref>] [--out <file>]
+review-gate release-audit  [--limit 20]
+```
+
+## Docker 部署
+
+```bash
+docker build -t review-gate .
+docker run --rm -p 48097:48097 --env-file .env -v $(pwd)/data:/data review-gate
+```
+
+## 本地开发与双运行时测试
+
+```bash
+bun install
+bun run build:css
+bun run sync:assets
+bun run build:pages
+bun run typecheck
+bun test
+node --test test/*.test.ts
+bun run build:binary
+```
+
+## 开源协议
+
+本项目基于 **`MITNC-1.0`**（`LicenseRef-MITNC-1.0`）开源，详见 [LICENSE](./LICENSE)。
