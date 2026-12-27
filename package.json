@@ -1,10 +1,10 @@
 {
   "name": "review-gate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "license": "LicenseRef-MITNC-1.0",
   "type": "module",
-  "description": "Zero-dependency self-hosted AI PR merge gate for Forgejo & Gitea with 3-tier smart re-review, round-based visual comments, pluggable runners, and a live SSE Mission Control dashboard.",
+  "description": "Zero-dependency self-hosted AI PR review & production release gate for Forgejo & Gitea (3-tier re-review, preflight checks, audited approvals & live SSE dashboard).",
   "engines": {
     "node": ">=22.18.0"
   },

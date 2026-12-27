@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
-import { seedDemoWorkspace } from '../src/demo.ts';
+import { getDemoReleasePolicy, seedDemoWorkspace } from '../src/demo.ts';
 import { EMBEDDED_ASSETS } from '../src/embedded-assets.ts';
 import { createReviewGateServer } from '../src/server.ts';
 
@@ -30,7 +30,11 @@ test('server enforces internal IP guard, HMAC webhook auth, SSE stream, and mock
     },
   });
   const demoOpenPrs = seedDemoWorkspace(tmpDir);
-  const handle = createReviewGateServer(cfg, { demoMode: true, demoOpenPrs });
+  const handle = createReviewGateServer(cfg, {
+    demoMode: true,
+    demoOpenPrs,
+    releasePolicy: getDemoReleasePolicy(),
+  });
   await new Promise<void>((resolve) => handle.server.listen(0, '127.0.0.1', () => resolve()));
   const addr = handle.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -55,12 +59,18 @@ test('server enforces internal IP guard, HMAC webhook auth, SSE stream, and mock
     assert.equal(dashJson.stats.totalRuns, 5);
 
     // 2. Public forwarded headers rejected with 403 across static & read-only routes
-    for (const p of ['/', '/healthz', '/api/v1/dashboard', '/api/v1/reviews/recent', '/api/v1/open-prs', '/api/v1/stream', '/api/v1/reports/test.md']) {
+    for (const p of ['/', '/healthz', '/api/v1/dashboard', '/api/v1/reviews/recent', '/api/v1/open-prs', '/api/v1/stream', '/api/v1/reports/test.md', '/api/v1/release/overview']) {
       const blocked = await fetch(`${baseUrl}${p}`, {
         headers: { 'X-Forwarded-For': '203.0.113.9' },
       });
       assert.equal(blocked.status, 403, `expected 403 for ${p} with public X-Forwarded-For`);
     }
+    const blockedApprove = await fetch(`${baseUrl}/api/v1/release/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' },
+      body: JSON.stringify({ ruleId: 'legal-edge-prod' }),
+    });
+    assert.equal(blockedApprove.status, 403);
     const blockedMultiHop = await fetch(`${baseUrl}/api/v1/dashboard`, {
       headers: { 'X-Forwarded-For': '203.0.113.9, 100.64.10.20' },
     });
@@ -131,6 +141,60 @@ test('server enforces internal IP guard, HMAC webhook auth, SSE stream, and mock
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(reportReady, true, 'expected mock review report to become readable');
+
+    // 7. Release Gate endpoints annotate production PRs, run preflight, and audit approvals
+    const openResp = await fetch(`${baseUrl}/api/v1/open-prs`);
+    assert.equal(openResp.status, 200);
+    const openJson = await openResp.json() as { pulls: Array<{ repo: string; production_impact?: { target: string } }> };
+    const legalPr = openJson.pulls.find((p) => p.repo === 'acme/legal-docs');
+    assert.equal(legalPr?.production_impact?.target, 'edge-static-cdn');
+
+    const pfResp = await fetch(`${baseUrl}/api/v1/release/preflight`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ruleId: 'legal-edge-prod', prNumber: 12 }),
+    });
+    assert.equal(pfResp.status, 200);
+    const pfJson = await pfResp.json() as { decision: string };
+    assert.equal(pfJson.decision, 'GO');
+
+    const badConfirm = await fetch(`${baseUrl}/api/v1/release/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ruleId: 'legal-edge-prod',
+        prNumber: 12,
+        action: 'approve_and_execute',
+        actor: 'owner',
+        reason: 'Ready to publish legal update',
+        confirmTarget: 'wrong-name',
+        dryRun: true,
+      }),
+    });
+    assert.equal(badConfirm.status, 400);
+
+    const goodApprove = await fetch(`${baseUrl}/api/v1/release/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ruleId: 'legal-edge-prod',
+        prNumber: 12,
+        action: 'approve_and_execute',
+        actor: 'owner',
+        reason: 'Verified static manifest and licenses',
+        confirmTarget: 'edge-static-cdn',
+        dryRun: true,
+      }),
+    });
+    assert.equal(goodApprove.status, 200);
+    const approveJson = await goodApprove.json() as { executionStatus: string };
+    assert.equal(approveJson.executionStatus, 'dry_run');
+
+    const ovResp = await fetch(`${baseUrl}/api/v1/release/overview`);
+    assert.equal(ovResp.status, 200);
+    const ovJson = await ovResp.json() as { summary: { rulesCount: number; totalApprovals: number } };
+    assert.equal(ovJson.summary.rulesCount, 2);
+    assert.equal(ovJson.summary.totalApprovals, 3);
   } finally {
     await handle.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

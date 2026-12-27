@@ -15,6 +15,8 @@ const state = {
   es: null,
   deepLinkHandled: false,
   highlightedRunId: '',
+  activeTab: 'code',
+  highlightRuleId: '',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -251,6 +253,9 @@ function renderRepoStats(byRepo) {
 
 function renderOpenPrs(pulls) {
   $('openPrCountText').textContent = `${pulls.length} open PR(s)`;
+  $('tabCodeBadge').textContent = String(pulls.length);
+  const prodMatches = pulls.filter((p) => Boolean(p.production_impact));
+  $('rgKpiProdPrs').textContent = String(prodMatches.length);
   const tbody = $('openPrsBody');
   if (!pulls.length) {
     tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No open pull requests found</td></tr>';
@@ -258,20 +263,147 @@ function renderOpenPrs(pulls) {
   }
   tbody.innerHTML = pulls.map((p) => {
     const url = safeHref(p.html_url);
+    const impact = p.production_impact;
+    const prodBadge = impact
+      ? ` <span class="badge b-prod" title="${esc(impact.effect || '')}">PROD · ${esc(impact.target)}</span>`
+      : '';
+    const releaseBtn = impact
+      ? ` <button class="btn btn-sm btn-danger" data-jump-rule="${esc(impact.ruleId)}" type="button">Release Gate</button>`
+      : '';
     return `
       <tr>
         <td>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(p.repo)}#${esc(p.number)}</a>` : `${esc(p.repo)}#${esc(p.number)}`}</td>
-        <td>${esc(p.title)}${p.draft ? ' <span class="badge b-muted">DRAFT</span>' : ''}</td>
+        <td>${esc(p.title)}${p.draft ? ' <span class="badge b-muted">DRAFT</span>' : ''}${prodBadge}</td>
         <td class="muted"><code>${esc(p.head_ref)}</code> → <code>${esc(p.base_ref)}</code></td>
         <td><code>${esc((p.head_sha || '').slice(0, 12))}</code></td>
         <td>${p.already_reviewed ? '<span class="badge b-approve">Reviewed</span>' : '<span class="badge b-warn">Pending</span>'}</td>
         <td>
           <button class="btn btn-sm" data-trigger-repo="${esc(p.repo)}" data-trigger-pr="${esc(p.number)}" data-trigger-dry="true" type="button">Dry-Run</button>
-          <button class="btn btn-sm btn-primary" data-trigger-repo="${esc(p.repo)}" data-trigger-pr="${esc(p.number)}" data-trigger-dry="false" type="button">Review</button>
+          <button class="btn btn-sm btn-primary" data-trigger-repo="${esc(p.repo)}" data-trigger-pr="${esc(p.number)}" data-trigger-dry="false" type="button">Review</button>${releaseBtn}
         </td>
       </tr>
     `;
   }).join('');
+}
+
+function decisionBadge(decision) {
+  if (decision === 'GO') return '<span class="badge b-approve">GO</span>';
+  if (decision === 'NO_GO') return '<span class="badge b-req">NO_GO</span>';
+  if (decision === 'CONDITIONAL_GO') return '<span class="badge b-warn">CONDITIONAL_GO</span>';
+  return '<span class="badge b-muted">NOT EVALUATED</span>';
+}
+
+function checkStatusBadge(status) {
+  if (status === 'pass') return '<span class="badge b-approve">PASS</span>';
+  if (status === 'warn') return '<span class="badge b-warn">WARN</span>';
+  if (status === 'fail') return '<span class="badge b-req">FAIL</span>';
+  return '<span class="badge b-muted">SKIP</span>';
+}
+
+function renderReleaseGate(rg) {
+  const safeRg = rg || { enabled: false, rules: [], latestPreflights: {}, recentApprovals: [], summary: { rulesCount: 0, go: 0, conditionalGo: 0, noGo: 0, totalApprovals: 0 } };
+  const s = safeRg.summary || { rulesCount: 0, go: 0, conditionalGo: 0, noGo: 0, totalApprovals: 0 };
+  $('rgKpiRules').textContent = String(s.rulesCount || 0);
+  $('rgKpiPolicyPath').textContent = safeRg.policyPath ? safeRg.policyPath.split('/').pop() : 'Configure release-gate.json';
+  $('rgKpiVerdicts').textContent = `${s.go || 0} / ${s.conditionalGo || 0} / ${s.noGo || 0}`;
+  $('rgKpiApprovals').textContent = String(s.totalApprovals || 0);
+  $('releaseTokenBadge').hidden = !safeRg.approvalTokenRequired;
+  const badgeCount = (s.noGo || 0) || (safeRg.rules || []).length;
+  $('tabReleaseBadge').textContent = String(badgeCount);
+  $('rgRulesStatus').textContent = safeRg.enabled ? `${safeRg.rules.length} rule(s) active` : 'No production rules configured';
+
+  const container = $('rgRulesContainer');
+  if (!safeRg.rules || safeRg.rules.length === 0) {
+    container.innerHTML = '<div class="empty-cell">No production release rules configured. Copy <code>release-gate.example.json</code> to <code>release-gate.json</code> or set <code>RELEASE_POLICY_FILE</code>.</div>';
+  } else {
+    container.innerHTML = safeRg.rules.map((rule) => {
+      const pf = (safeRg.latestPreflights || {})[rule.id] || null;
+      const matchedPr = (state.openPrs || []).find((p) => p.production_impact && p.production_impact.ruleId === rule.id) || null;
+      const prInfo = matchedPr
+        ? `<div>Open PR: <code>${esc(matchedPr.repo)}#${esc(matchedPr.number)}</code> (${esc(matchedPr.head_ref)} → ${esc(matchedPr.base_ref)})</div>`
+        : '';
+      const checksHtml = pf && Array.isArray(pf.checks) && pf.checks.length
+        ? pf.checks.map((c) => {
+            const details = Array.isArray(c.details) && c.details.length
+              ? `<ul class="rg-check-details">${c.details.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>`
+              : '';
+            return `
+              <div class="rg-check-row">
+                <div class="rg-check-top">
+                  <span><strong>${esc(c.name)}</strong> <span class="muted">(${esc(c.type)}${c.blocking ? '' : ', optional'})</span></span>
+                  ${checkStatusBadge(c.status)}
+                </div>
+                <div class="muted">${esc(c.summary || '')}</div>
+                ${details}
+              </div>
+            `;
+          }).join('')
+        : '<div class="muted">No pre-flight report yet. Click <strong>Run Pre-flight</strong> to evaluate read-only probes.</div>';
+      const hl = state.highlightRuleId === rule.id ? ' rg-highlight' : '';
+      const prNumAttr = matchedPr ? String(matchedPr.number) : '';
+      const refAttr = matchedPr ? (matchedPr.base_ref || rule.branch || 'main') : (pf?.ref || rule.branch || 'main');
+      return `
+        <article class="rg-rule-card${hl}" data-rule-card="${esc(rule.id)}">
+          <div class="rg-rule-head">
+            <div>
+              <div class="rg-rule-title">${esc(rule.name || rule.id)}</div>
+              <div class="muted"><code>${esc(rule.repo)}</code> · ${esc(rule.branch ? `branch:${rule.branch}` : '')}${rule.tagPattern ? ` tag:${esc(rule.tagPattern)}` : ''} → <code>${esc(rule.target)}</code></div>
+            </div>
+            ${decisionBadge(pf?.decision || '')}
+          </div>
+          <div class="rg-effect">${esc(rule.effect || `Impacts ${rule.target}`)}</div>
+          ${prInfo}
+          <div class="rg-checks">${checksHtml}</div>
+          <div class="rg-rule-actions">
+            <span class="muted">${pf ? `Evaluated ${esc(fmtTime(pf.evaluatedAt))} · B:${pf.blockers} W:${pf.warnings}` : `Action: ${esc(rule.actionType || 'merge_pr')}`}</span>
+            <div>
+              <button class="btn btn-sm" data-rg-preflight="${esc(rule.id)}" data-rg-pr="${esc(prNumAttr)}" data-rg-ref="${esc(refAttr)}" type="button">Run Pre-flight</button>
+              <button class="btn btn-sm btn-danger" data-rg-approve="${esc(rule.id)}" data-rg-pr="${esc(prNumAttr)}" data-rg-ref="${esc(refAttr)}" type="button">Approve &amp; Execute…</button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  const auditBody = $('rgAuditBody');
+  const approvals = safeRg.recentApprovals || [];
+  if (!approvals.length) {
+    auditBody.innerHTML = '<tr><td colspan="7" class="empty-cell">No approval records yet</td></tr>';
+  } else {
+    auditBody.innerHTML = approvals.map((a) => {
+      const statusCls = a.executionStatus === 'executed' ? 'b-approve'
+        : a.executionStatus === 'rejected' || a.executionStatus === 'failed' ? 'b-req'
+          : a.executionStatus === 'dry_run' ? 'b-dry' : 'b-comment';
+      return `
+        <tr>
+          <td class="muted">${esc(fmtTime(a.recordedAt))}</td>
+          <td><strong>${esc(a.ruleId)}</strong><div class="muted"><code>${esc(a.target)}</code></div></td>
+          <td><code>${esc(a.repo)}${a.prNumber ? `#${esc(a.prNumber)}` : (a.ref ? `@${esc(a.ref)}` : '')}</code></td>
+          <td>${decisionBadge(a.decisionAtApproval)}${a.overrideNoGo ? ' <span class="badge b-warn">OVERRIDE</span>' : ''}</td>
+          <td><span class="badge ${statusCls}">${esc(a.executionStatus)}</span></td>
+          <td>${esc(a.actor)}</td>
+          <td><div>${esc(a.reason)}</div><div class="muted">${esc(a.executionDetail || '')}</div></td>
+        </tr>
+      `;
+    }).join('');
+  }
+}
+
+function switchTab(tab, highlightRuleId = '') {
+  state.activeTab = tab === 'release' ? 'release' : 'code';
+  if (highlightRuleId) state.highlightRuleId = highlightRuleId;
+  $('paneCodeGate').hidden = state.activeTab !== 'code';
+  $('paneReleaseGate').hidden = state.activeTab !== 'release';
+  $('tabCodeGate').classList.toggle('active', state.activeTab === 'code');
+  $('tabReleaseGate').classList.toggle('active', state.activeTab === 'release');
+  if (state.activeTab === 'release') {
+    renderReleaseGate(state.dashboard?.releaseGate);
+    if (highlightRuleId) {
+      const card = document.querySelector(`[data-rule-card="${CSS.escape(highlightRuleId)}"]`);
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
 }
 
 function verdictBadge(item) {
@@ -392,6 +524,7 @@ function renderAll(dashboard) {
   renderTrendChart(dashboard.stats?.dailyTrend || []);
   renderRepoStats(dashboard.stats?.byRepo || []);
   renderHistory(dashboard.history || []);
+  renderReleaseGate(dashboard.releaseGate);
   applyDeepLinkFromUrl(dashboard);
 }
 
@@ -590,6 +723,11 @@ function wireEvents() {
     openReport(tr.dataset.report, tr.dataset.title, tr.dataset.url, tr.dataset.sub);
   });
   $('openPrsBody').addEventListener('click', async (e) => {
+    const jumpBtn = e.target.closest('button[data-jump-rule]');
+    if (jumpBtn) {
+      switchTab('release', jumpBtn.dataset.jumpRule || '');
+      return;
+    }
     const btn = e.target.closest('button[data-trigger-repo]');
     if (!btn) return;
     const repo = btn.dataset.triggerRepo;
@@ -604,6 +742,114 @@ function wireEvents() {
       btn.disabled = false;
     }
   });
+
+  $('tabCodeGate').addEventListener('click', () => switchTab('code'));
+  $('tabReleaseGate').addEventListener('click', () => switchTab('release'));
+
+  const rgModal = $('releaseModal');
+  const closeRgModal = () => { rgModal.hidden = true; $('rgModalError').hidden = true; };
+  const syncRgConfirmState = () => {
+    const expected = $('rgTargetExpected').value;
+    const actual = $('rgConfirmTarget').value.trim();
+    const isNoGo = !$('rgOverrideWrap').hidden;
+    const overridden = $('rgOverrideNoGo').checked;
+    $('btnConfirmRelease').disabled = (actual !== expected) || (isNoGo && !overridden);
+  };
+  const openRgModal = (ruleId, prNumber, ref) => {
+    const rg = state.dashboard?.releaseGate || {};
+    const rule = (rg.rules || []).find((r) => r.id === ruleId);
+    if (!rule) return;
+    const pf = (rg.latestPreflights || {})[ruleId] || null;
+    $('rgRuleId').value = ruleId;
+    $('rgPrNumber').value = prNumber || '';
+    $('rgTargetExpected').value = rule.target;
+    $('rgRef').value = ref || rule.branch || 'main';
+    $('rgModalTitle').textContent = `Approve Release: ${rule.name || rule.id}`;
+    $('rgModalWarning').textContent = `Target: ${rule.target} — ${rule.effect || 'Production impact'} (Decision: ${pf?.decision || 'NOT_EVALUATED'})`;
+    $('rgConfirmLabel').textContent = rule.target;
+    $('rgConfirmTarget').value = '';
+    $('rgApprovalToken').value = '';
+    $('rgReason').value = '';
+    $('rgTokenWrap').hidden = !rg.approvalTokenRequired;
+    $('rgOverrideWrap').hidden = pf?.decision !== 'NO_GO';
+    $('rgOverrideNoGo').checked = false;
+    $('rgDryRun').checked = Boolean(state.dashboard?.service?.demoMode);
+    $('rgModalError').hidden = true;
+    syncRgConfirmState();
+    rgModal.hidden = false;
+  };
+  $('rgConfirmTarget').addEventListener('input', syncRgConfirmState);
+  $('rgOverrideNoGo').addEventListener('change', syncRgConfirmState);
+  $('btnCloseRgModal').addEventListener('click', closeRgModal);
+  $('btnCancelRgModal').addEventListener('click', closeRgModal);
+
+  $('rgRulesContainer').addEventListener('click', async (e) => {
+    const pfBtn = e.target.closest('button[data-rg-preflight]');
+    if (pfBtn) {
+      pfBtn.disabled = true;
+      try {
+        const resp = await fetch('/api/v1/release/preflight', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ruleId: pfBtn.dataset.rgPreflight,
+            prNumber: pfBtn.dataset.rgPr ? Number(pfBtn.dataset.rgPr) : null,
+            ref: pfBtn.dataset.rgRef || undefined,
+            evaluatedBy: 'dashboard',
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        const dResp = await fetch('/api/v1/dashboard');
+        if (dResp.ok) renderAll(await dResp.json());
+      } catch (err) {
+        alert(`Pre-flight failed: ${err.message}`);
+      } finally {
+        pfBtn.disabled = false;
+      }
+      return;
+    }
+    const appBtn = e.target.closest('button[data-rg-approve]');
+    if (appBtn) {
+      openRgModal(appBtn.dataset.rgApprove, appBtn.dataset.rgPr || '', appBtn.dataset.rgRef || '');
+    }
+  });
+
+  const submitReleaseAction = async (action) => {
+    const errBox = $('rgModalError');
+    errBox.hidden = true;
+    try {
+      const resp = await fetch('/api/v1/release/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ruleId: $('rgRuleId').value,
+          prNumber: $('rgPrNumber').value ? Number($('rgPrNumber').value) : null,
+          ref: $('rgRef').value.trim(),
+          action,
+          actor: $('rgActor').value.trim(),
+          reason: $('rgReason').value.trim(),
+          confirmTarget: $('rgConfirmTarget').value.trim(),
+          approvalToken: $('rgApprovalToken').value,
+          overrideNoGo: $('rgOverrideNoGo').checked,
+          dryRun: $('rgDryRun').checked,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      closeRgModal();
+      const dResp = await fetch('/api/v1/dashboard');
+      if (dResp.ok) renderAll(await dResp.json());
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    }
+  };
+  $('rgApproveForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitReleaseAction('approve_and_execute');
+  });
+  $('btnRejectRelease').addEventListener('click', () => submitReleaseAction('reject'));
   $('btnCloseDrawer').addEventListener('click', closeReport);
   $('reportBackdrop').addEventListener('click', closeReport);
   $('btnCopyMarkdown').addEventListener('click', async () => {

@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { appendReleaseAudit, saveReleasePreflight } from './release.ts';
 import { appendRunHistory, readRunHistory, writeStateAtomic } from './store.ts';
-import type { OpenPrItem, ReviewStateFile, RunHistoryRecord } from './types.ts';
+import type {
+  OpenPrItem,
+  ReleaseGatePolicyFile,
+  ReviewStateFile,
+  RunHistoryRecord,
+} from './types.ts';
 
 function daysAgoIso(days: number, hourOffset = 10): string {
   const d = new Date(Date.now() - days * 86400000);
@@ -50,7 +56,93 @@ export function getDemoOpenPrs(): OpenPrItem[] {
       updated_at: daysAgoIso(2, 16),
       already_reviewed: true,
     },
+    {
+      repo: 'acme/legal-docs',
+      number: 12,
+      title: 'feat(legal): add third-party OSS notices and SDK privacy links',
+      author: 'maya',
+      draft: false,
+      head_sha: 'd4e5f60718293a4b5c6d7e8f9012345678901234',
+      head_ref: 'feat/oss-notices',
+      base_ref: 'main',
+      html_url: 'https://git.example.com/acme/legal-docs/pulls/12',
+      updated_at: daysAgoIso(0, 8),
+      already_reviewed: true,
+    },
   ];
+}
+
+export function getDemoReleasePolicy(): ReleaseGatePolicyFile {
+  return {
+    version: 1,
+    productionRules: [
+      {
+        id: 'legal-edge-prod',
+        name: 'Legal Static Docs (Edge CDN)',
+        repo: 'acme/legal-docs',
+        branch: 'main',
+        target: 'edge-static-cdn',
+        effect: 'Merging into main automatically rsyncs static HTML to the public edge CDN.',
+        actionType: 'merge_pr',
+        mergeMethod: 'squash',
+        requireConfirmPhrase: true,
+        checks: [
+          {
+            id: 'manifest-health',
+            name: 'Static Site Manifest Check',
+            type: 'http-artifact',
+            required: true,
+            urls: ['https://legal.example.com/manifest.json'],
+          },
+          {
+            id: 'blocking-issues',
+            name: 'Release-Blocking Issues',
+            type: 'forgejo-issues',
+            required: true,
+            blockerLabels: ['pre-prod', 'release-blocker'],
+            warnLabels: ['qa:verify'],
+          },
+        ],
+      },
+      {
+        id: 'api-prod-cluster',
+        name: 'API Gateway Production Rollout',
+        repo: 'acme/api-gateway',
+        tagPattern: 'v*',
+        branch: 'main',
+        target: 'prod-api-cluster',
+        effect: 'Dispatches rolling container deployment to production cluster nodes.',
+        actionType: 'workflow_dispatch',
+        workflowId: 'deploy-prod.yml',
+        requireConfirmPhrase: true,
+        checks: [
+          {
+            id: 'blocking-issues',
+            name: 'Open pre-prod & qa:verify Issues',
+            type: 'forgejo-issues',
+            required: true,
+            blockerLabels: ['pre-prod', 'release-blocker'],
+            warnLabels: ['qa:verify'],
+          },
+          {
+            id: 'sql-ddl',
+            name: 'SQL Migration DDL Risk Scan',
+            type: 'sql-migrations',
+            required: true,
+            dir: 'migrations',
+          },
+          {
+            id: 'sonar-gate',
+            name: 'Quality Gate Status',
+            type: 'sonar-gate',
+            required: true,
+            baseUrl: 'https://sonar.example.com',
+            projectKey: 'acme-api-gateway',
+          },
+        ],
+      },
+    ],
+  };
 }
 
 export function seedDemoWorkspace(dataDir: string): OpenPrItem[] {
@@ -65,6 +157,146 @@ export function seedDemoWorkspace(dataDir: string): OpenPrItem[] {
   fs.mkdirSync(deltasDir, { recursive: true });
 
   const existing = readRunHistory(10, historyPath);
+  const policyPath = path.join(dataDir, 'release-gate.json');
+  const preflightsPath = path.join(dataDir, 'release_preflights.json');
+  const auditPath = path.join(dataDir, 'release_audit.jsonl');
+
+  if (!fs.existsSync(policyPath)) {
+    fs.writeFileSync(policyPath, `${JSON.stringify(getDemoReleasePolicy(), null, 2)}\n`, 'utf8');
+  }
+
+  if (!fs.existsSync(preflightsPath)) {
+    saveReleasePreflight(preflightsPath, {
+      preflightId: 'demo-pf-legal-1',
+      ruleId: 'legal-edge-prod',
+      ruleName: 'Legal Static Docs (Edge CDN)',
+      repo: 'acme/legal-docs',
+      ref: 'main',
+      prNumber: 12,
+      headSha: 'd4e5f60718293a4b5c6d7e8f9012345678901234',
+      target: 'edge-static-cdn',
+      effect: 'Merging into main automatically rsyncs static HTML to the public edge CDN.',
+      decision: 'GO',
+      blockers: 0,
+      warnings: 0,
+      checks: [
+        {
+          id: 'manifest-health',
+          name: 'Static Site Manifest Check',
+          type: 'http-artifact',
+          status: 'pass',
+          blocking: true,
+          summary: 'Manifest and static site health check passed (200 OK).',
+          details: [],
+          durationMs: 64,
+        },
+        {
+          id: 'blocking-issues',
+          name: 'Release-Blocking Issues',
+          type: 'forgejo-issues',
+          status: 'pass',
+          blocking: true,
+          summary: 'No open release-blocking or QA verification issues.',
+          details: [],
+          durationMs: 41,
+        },
+      ],
+      evaluatedAt: daysAgoIso(0, 9),
+      evaluatedBy: 'demo-seed',
+    });
+
+    saveReleasePreflight(preflightsPath, {
+      preflightId: 'demo-pf-api-1',
+      ruleId: 'api-prod-cluster',
+      ruleName: 'API Gateway Production Rollout',
+      repo: 'acme/api-gateway',
+      ref: 'v1.4.0',
+      prNumber: null,
+      headSha: '22334455667788990011aabbccddeeff22334455',
+      target: 'prod-api-cluster',
+      effect: 'Dispatches rolling container deployment to production cluster nodes.',
+      decision: 'NO_GO',
+      blockers: 1,
+      warnings: 2,
+      checks: [
+        {
+          id: 'blocking-issues',
+          name: 'Open pre-prod & qa:verify Issues',
+          type: 'forgejo-issues',
+          status: 'fail',
+          blocking: true,
+          summary: '1 open release-blocking issue and 1 QA verification issue pending.',
+          details: [
+            '#104 Rotate webhook HMAC key before prod rollout [pre-prod]',
+            '#109 Verify idempotency replay window on staging [qa:verify]',
+          ],
+          durationMs: 128,
+        },
+        {
+          id: 'sql-ddl',
+          name: 'SQL Migration DDL Risk Scan',
+          type: 'sql-migrations',
+          status: 'warn',
+          blocking: true,
+          summary: 'Found 1 non-blocking DDL warning across 2 SQL file(s).',
+          details: ['V20261227_01__webhook_idx.sql:3 CREATE INDEX without CONCURRENTLY (may lock table)'],
+          durationMs: 22,
+        },
+        {
+          id: 'sonar-gate',
+          name: 'Quality Gate Status',
+          type: 'sonar-gate',
+          status: 'pass',
+          blocking: true,
+          summary: 'SonarQube Quality Gate OK for acme-api-gateway.',
+          details: [],
+          durationMs: 53,
+        },
+      ],
+      evaluatedAt: daysAgoIso(0, 8),
+      evaluatedBy: 'demo-seed',
+    });
+  }
+
+  if (!fs.existsSync(auditPath)) {
+    appendReleaseAudit({
+      approvalId: 'demo-rel-001',
+      preflightId: 'demo-pf-prev',
+      ruleId: 'api-prod-cluster',
+      repo: 'acme/api-gateway',
+      ref: 'v1.3.2',
+      headSha: '00112233445566778899aabbccddeeff00112233',
+      target: 'prod-api-cluster',
+      effect: 'Dispatches rolling container deployment to production cluster nodes.',
+      action: 'approve_and_execute',
+      decisionAtApproval: 'GO',
+      actor: 'alex',
+      reason: 'Scheduled weekly patch release after staging smoke passed.',
+      dryRun: false,
+      executionStatus: 'executed',
+      executionDetail: 'Dispatched deploy-prod.yml on acme/api-gateway@v1.3.2 -> prod-api-cluster.',
+      recordedAt: daysAgoIso(3, 14),
+    }, auditPath);
+    appendReleaseAudit({
+      approvalId: 'demo-rel-002',
+      preflightId: 'demo-pf-api-1',
+      ruleId: 'api-prod-cluster',
+      repo: 'acme/api-gateway',
+      ref: 'v1.4.0',
+      headSha: '22334455667788990011aabbccddeeff22334455',
+      target: 'prod-api-cluster',
+      effect: 'Dispatches rolling container deployment to production cluster nodes.',
+      action: 'reject',
+      decisionAtApproval: 'NO_GO',
+      actor: 'maya',
+      reason: 'Holding v1.4.0 until pre-prod issue #104 is closed.',
+      dryRun: false,
+      executionStatus: 'rejected',
+      executionDetail: 'Rejected by maya; no external action executed.',
+      recordedAt: daysAgoIso(1, 17),
+    }, auditPath);
+  }
+
   if (existing.length > 0) {
     return getDemoOpenPrs();
   }

@@ -15,6 +15,14 @@ import {
   splitRepo,
 } from './forgejo.ts';
 import { buildReviewPrompt } from './prompt.ts';
+import {
+  ReleaseGateError,
+  annotateOpenPrsWithProductionImpact,
+  approveAndExecuteRelease,
+  buildReleaseGateSnapshot,
+  loadReleasePolicy,
+  runReleasePreflight,
+} from './release.ts';
 import { createReviewRunner } from './runners/index.ts';
 import { isInternalRequest, isSafeReportFilename, verifyHmacSignature } from './security.ts';
 import {
@@ -37,6 +45,8 @@ import type {
   DashboardSnapshot,
   OpenPrItem,
   ProgressUpdate,
+  ReleaseApprovalAction,
+  ReleaseGatePolicyFile,
   ReviewGateConfig,
   ReviewRunner,
   ReviewTask,
@@ -124,6 +134,7 @@ export type CreateServerOptions = {
   demoMode?: boolean;
   demoOpenPrs?: OpenPrItem[];
   publicDir?: string;
+  releasePolicy?: ReleaseGatePolicyFile;
 };
 
 export type ReviewGateServerHandle = {
@@ -141,6 +152,7 @@ export function createReviewGateServer(
   const demoMode = Boolean(options.demoMode);
   const demoOpenPrs = options.demoOpenPrs ?? [];
   const publicDir = options.publicDir ?? path.resolve(process.cwd(), 'public');
+  const releasePolicy = options.releasePolicy ?? loadReleasePolicy(cfg.releasePolicyPath);
 
   fs.mkdirSync(cfg.reportsDir, { recursive: true });
   fs.mkdirSync(cfg.logsDir, { recursive: true });
@@ -230,6 +242,7 @@ export function createReviewGateServer(
       })),
       stats: computeDashboardStats(history, state),
       history,
+      releaseGate: buildReleaseGateSnapshot(cfg, releasePolicy),
     };
   }
 
@@ -931,7 +944,8 @@ export function createReviewGateServer(
     if (req.method === 'GET' && url.pathname === '/api/v1/open-prs') {
       if (!requireInternalAccess(req, res, 'open-prs')) return;
       if (demoMode) {
-        sendJson(res, 200, { org: cfg.forgejoOrg, count: demoOpenPrs.length, pulls: demoOpenPrs });
+        const annotated = annotateOpenPrsWithProductionImpact(demoOpenPrs, releasePolicy.productionRules);
+        sendJson(res, 200, { org: cfg.forgejoOrg, count: annotated.length, pulls: annotated });
         return;
       }
       try {
@@ -941,10 +955,112 @@ export function createReviewGateServer(
           pulls = await listOpenPrs(cfg, { org: cfg.forgejoOrg });
           openPrsCache = { ts: Date.now(), data: pulls };
         }
-        sendJson(res, 200, { org: cfg.forgejoOrg, count: pulls.length, pulls });
+        const annotated = annotateOpenPrsWithProductionImpact(pulls, releasePolicy.productionRules);
+        sendJson(res, 200, { org: cfg.forgejoOrg, count: annotated.length, pulls: annotated });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         sendJson(res, 502, { error: `Failed to list open PRs: ${msg}` });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/v1/release/overview') {
+      if (!requireInternalAccess(req, res, 'release/overview')) return;
+      sendJson(res, 200, buildReleaseGateSnapshot(cfg, releasePolicy));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/v1/release/preflight') {
+      if (!requireInternalAccess(req, res, 'release/preflight')) return;
+      let bodyBuf: Buffer;
+      try {
+        bodyBuf = await readRawBody(req, 64 * 1024);
+      } catch (err) {
+        sendJson(res, 413, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(bodyBuf.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: 'invalid json body' });
+        return;
+      }
+      const ruleId = String(payload.ruleId || '').trim();
+      if (!ruleId) {
+        sendJson(res, 400, { error: 'ruleId is required' });
+        return;
+      }
+      try {
+        const report = await runReleasePreflight(
+          cfg,
+          releasePolicy,
+          {
+            ruleId,
+            ref: typeof payload.ref === 'string' ? payload.ref : undefined,
+            prNumber: payload.prNumber ? Number(payload.prNumber) : null,
+            headSha: typeof payload.headSha === 'string' ? payload.headSha : '',
+            evaluatedBy: typeof payload.evaluatedBy === 'string' ? payload.evaluatedBy : 'dashboard',
+          },
+          { demoMode },
+        );
+        broadcastSse('snapshot', buildDashboardSnapshot());
+        sendJson(res, 200, report);
+      } catch (err) {
+        const status = err instanceof ReleaseGateError ? err.status : 502;
+        sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/v1/release/approve') {
+      if (!requireInternalAccess(req, res, 'release/approve')) return;
+      let bodyBuf: Buffer;
+      try {
+        bodyBuf = await readRawBody(req, 64 * 1024);
+      } catch (err) {
+        sendJson(res, 413, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(bodyBuf.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: 'invalid json body' });
+        return;
+      }
+      const ruleId = String(payload.ruleId || '').trim();
+      const rawAction = String(payload.action || 'approve_and_execute').trim();
+      const action: ReleaseApprovalAction =
+        rawAction === 'reject' || rawAction === 'approve_ack' ? rawAction : 'approve_and_execute';
+      if (!ruleId) {
+        sendJson(res, 400, { error: 'ruleId is required' });
+        return;
+      }
+      try {
+        const record = await approveAndExecuteRelease(
+          cfg,
+          releasePolicy,
+          {
+            ruleId,
+            prNumber: payload.prNumber ? Number(payload.prNumber) : null,
+            ref: typeof payload.ref === 'string' ? payload.ref : undefined,
+            headSha: typeof payload.headSha === 'string' ? payload.headSha : '',
+            action,
+            actor: String(payload.actor || ''),
+            reason: String(payload.reason || ''),
+            confirmTarget: typeof payload.confirmTarget === 'string' ? payload.confirmTarget : '',
+            approvalToken: typeof payload.approvalToken === 'string' ? payload.approvalToken : '',
+            overrideNoGo: payload.overrideNoGo === true,
+            dryRun: payload.dryRun === true,
+          },
+          { demoMode },
+        );
+        broadcastSse('snapshot', buildDashboardSnapshot());
+        sendJson(res, 200, record);
+      } catch (err) {
+        const status = err instanceof ReleaseGateError ? err.status : 502;
+        sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
       }
       return;
     }

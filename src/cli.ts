@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildMarkedComment, formatVisualPrComment } from './comment.ts';
 import { loadConfig } from './config.ts';
-import { seedDemoWorkspace } from './demo.ts';
+import { getDemoReleasePolicy, seedDemoWorkspace } from './demo.ts';
 import {
   fetchCompareDelta,
   fetchPrContext,
@@ -15,11 +15,12 @@ import {
   postPullReview,
   splitRepo,
 } from './forgejo.ts';
+import { loadReleasePolicy, readReleaseAudit, runReleasePreflight } from './release.ts';
 import { createReviewGateServer } from './server.ts';
 import { appendRunHistory, readState } from './store.ts';
 import { buildReviewTargetUrl, decideReviewStrategy } from './strategy.ts';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 type ParsedFlags = Record<string, string | boolean>;
 
@@ -64,6 +65,8 @@ Commands:
   post-status    --repo <owner/repo|repo|url> --sha <sha> --state <pending|success|failure|error|warning> [--description <s>] [--context <c>] [--target-url <u>] [--dry-run]
   override-pass  --repo <owner/repo|repo|url> --pr <num> --reason <s> [--actor owner] [--dry-run]
   notify         --repo <owner/repo|repo|url> --pr <num> [--title <s>] --verdict <v> --severity <INFO|WARNING|CRITICAL> --summary <s> [--html-url <u>] [--report <p>] [--dry-run]
+  release-check  --rule <id> [--policy <file>] [--pr <num>] [--ref <ref>] [--head-sha <sha>] [--out <file>]
+  release-audit  [--limit 20]
 `);
 }
 
@@ -100,7 +103,11 @@ export async function runCli(argv: string[]): Promise<void> {
       },
     });
     const demoOpenPrs = isDemo ? seedDemoWorkspace(baseCfg.dataDir) : [];
-    const handle = createReviewGateServer(baseCfg, { demoMode: isDemo, demoOpenPrs });
+    const handle = createReviewGateServer(baseCfg, {
+      demoMode: isDemo,
+      demoOpenPrs,
+      releasePolicy: isDemo ? getDemoReleasePolicy() : undefined,
+    });
 
     const shutdown = (sig: string): void => {
       console.log(`[review-gate] received ${sig}, shutting down`);
@@ -395,6 +402,37 @@ export async function runCli(argv: string[]): Promise<void> {
         dryRun: Boolean(flags['dry-run']),
       });
       process.stdout.write(`${JSON.stringify(res ?? { skipped: true, reason: 'ALERT_WEBHOOK_URL not configured' }, null, 2)}\n`);
+      break;
+    }
+
+    case 'release-check': {
+      const ruleId = strFlag(flags, 'rule');
+      if (!ruleId) throw new Error('--rule is required');
+      const policyPath = strFlag(flags, 'policy') || cfg.releasePolicyPath;
+      const policy = loadReleasePolicy(policyPath);
+      const report = await runReleasePreflight(cfg, policy, {
+        ruleId,
+        ref: strFlag(flags, 'ref') || undefined,
+        prNumber: strFlag(flags, 'pr') ? Number.parseInt(strFlag(flags, 'pr'), 10) : null,
+        headSha: strFlag(flags, 'head-sha') || '',
+        evaluatedBy: 'cli',
+      });
+      const json = `${JSON.stringify(report, null, 2)}\n`;
+      const out = strFlag(flags, 'out');
+      if (out) {
+        fs.writeFileSync(out, json, 'utf8');
+        process.stdout.write(`${JSON.stringify({ saved: out, ruleId, decision: report.decision, blockers: report.blockers, warnings: report.warnings })}\n`);
+      } else {
+        process.stdout.write(json);
+      }
+      if (report.decision === 'NO_GO') process.exitCode = 2;
+      break;
+    }
+
+    case 'release-audit': {
+      const limitRaw = strFlag(flags, 'limit') ? Number.parseInt(strFlag(flags, 'limit'), 10) : 20;
+      const records = readReleaseAudit(Number.isFinite(limitRaw) ? limitRaw : 20, cfg.releaseAuditPath);
+      process.stdout.write(`${JSON.stringify({ count: records.length, records }, null, 2)}\n`);
       break;
     }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Review Gate — Live PR Merge Gate Dashboard</title>
+  <title>Review Gate — Code &amp; Release Gate Console</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
         <div class="brand-dot" id="serviceDot" title="Service status"></div>
         <div>
           <h1 id="brandTitle">Review Gate</h1>
-          <p class="subtitle">Live AI PR review progress · 3-tier re-review &amp; report center</p>
+          <p class="subtitle">AI PR review gate &amp; production release approval console</p>
         </div>
       </div>
       <div class="topbar-meta">
@@ -26,7 +26,21 @@
       </div>
     </header>
 
+    <nav class="section-tabs" aria-label="Workspace sections">
+      <div class="section-tabs-inner">
+        <button class="tab-btn active" id="tabCodeGate" data-tab="code" type="button">
+          Code Gate <span class="tab-sub">PR Reviews</span>
+          <span class="tab-badge" id="tabCodeBadge">0</span>
+        </button>
+        <button class="tab-btn" id="tabReleaseGate" data-tab="release" type="button">
+          Release Gate <span class="tab-sub">Production Approvals</span>
+          <span class="tab-badge tab-badge-prod" id="tabReleaseBadge">0</span>
+        </button>
+      </div>
+    </nav>
+
     <main class="container">
+      <div id="paneCodeGate" class="tab-pane">
       <!-- Live Mission Control -->
       <section class="card live-card" id="liveSection">
         <div class="card-head">
@@ -158,6 +172,71 @@
           </table>
         </div>
       </section>
+      </div>
+
+      <div id="paneReleaseGate" class="tab-pane" hidden>
+        <section class="release-guard-banner">
+          <div>
+            <strong>Production Release Gate (Hard-Isolated)</strong>
+            <div class="muted">Read-only pre-flight checks run automatically or on demand. Executing merges or deployments always requires explicit human confirmation of the target environment name.</div>
+          </div>
+          <span class="badge b-req" id="releaseTokenBadge" hidden>APPROVAL TOKEN REQUIRED</span>
+        </section>
+
+        <section class="kpi-grid kpi-grid-4">
+          <div class="card kpi-card">
+            <div class="kpi-label">Production Rules</div>
+            <div class="kpi-value" id="rgKpiRules">0</div>
+            <div class="kpi-sub" id="rgKpiPolicyPath">No policy loaded</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">Matched Open Prod PRs</div>
+            <div class="kpi-value" id="rgKpiProdPrs">0</div>
+            <div class="kpi-sub">Flagged as production impact</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">Preflight Verdicts</div>
+            <div class="kpi-value" id="rgKpiVerdicts">0 / 0 / 0</div>
+            <div class="kpi-sub">GO / COND / NO_GO</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">Audit Ledger</div>
+            <div class="kpi-value" id="rgKpiApprovals">0</div>
+            <div class="kpi-sub">Immutable approval records</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Production Rules &amp; Pre-flight Readiness</h2>
+            <span class="muted" id="rgRulesStatus">Waiting for policy…</span>
+          </div>
+          <div id="rgRulesContainer" class="rg-rules-grid"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Release Approval Audit Ledger</h2>
+            <span class="muted">Append-only JSONL history</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Rule / Target</th>
+                  <th>Source</th>
+                  <th>Gate</th>
+                  <th>Action / Status</th>
+                  <th>Approver</th>
+                  <th>Reason &amp; Detail</th>
+                </tr>
+              </thead>
+              <tbody id="rgAuditBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
     </main>
   </div>
 
@@ -211,6 +290,58 @@
         <div class="modal-actions">
           <button class="btn btn-ghost" id="btnCancelTrigger" type="button">Cancel</button>
           <button class="btn btn-primary" type="submit">Queue Review</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Release Approval Modal -->
+  <div class="modal-backdrop" id="releaseModal" hidden>
+    <div class="modal modal-wide">
+      <div class="card-head">
+        <h3 id="rgModalTitle">Approve Production Release</h3>
+        <button class="btn btn-ghost" id="btnCloseRgModal" type="button">✕</button>
+      </div>
+      <div class="rg-danger-box" id="rgModalWarning"></div>
+      <form id="rgApproveForm" class="form-stack">
+        <input id="rgRuleId" type="hidden" />
+        <input id="rgPrNumber" type="hidden" />
+        <input id="rgTargetExpected" type="hidden" />
+        <div class="rg-form-row">
+          <label>
+            <span>Ref / Branch / Tag</span>
+            <input id="rgRef" type="text" placeholder="main" />
+          </label>
+          <label>
+            <span>Approver (Actor)</span>
+            <input id="rgActor" type="text" required placeholder="owner" />
+          </label>
+        </div>
+        <label>
+          <span>Approval / Rejection Reason (required)</span>
+          <input id="rgReason" type="text" required placeholder="Staging smoke verified; approving rollout" />
+        </label>
+        <label id="rgConfirmWrap">
+          <span>Type target <code id="rgConfirmLabel">target</code> to confirm execution</span>
+          <input id="rgConfirmTarget" type="text" autocomplete="off" placeholder="exact target name" />
+        </label>
+        <label id="rgTokenWrap" hidden>
+          <span>Release Approval Token</span>
+          <input id="rgApprovalToken" type="password" autocomplete="off" placeholder="RELEASE_APPROVAL_TOKEN" />
+        </label>
+        <label class="checkbox-row" id="rgOverrideWrap" hidden>
+          <input id="rgOverrideNoGo" type="checkbox" />
+          <span class="ic-b">Explicitly override NO_GO gate decision (requires reason &gt;= 10 chars)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="rgDryRun" type="checkbox" checked />
+          <span>Dry-run mode (write audit entry without calling merge / dispatch API)</span>
+        </label>
+        <div class="form-error" id="rgModalError" hidden></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="btnCancelRgModal" type="button">Cancel</button>
+          <button class="btn btn-warn" id="btnRejectRelease" type="button">Reject</button>
+          <button class="btn btn-danger" id="btnConfirmRelease" type="submit">Confirm Release</button>
         </div>
       </form>
     </div>

@@ -142,11 +142,70 @@ tr.clickable:hover td { background: rgba(59, 130, 246, 0.08); }
 .ic-h { color: #fbbf24; font-weight: 600; }
 
 .filters { display: flex; gap: 8px; }
-select, input[type="text"], input[type="number"] {
+select, input[type="text"], input[type="number"], input[type="password"] {
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
   border-radius: 7px; padding: 6px 10px; font-size: 12.5px; outline: none;
 }
 select:focus, input:focus { border-color: var(--accent); }
+
+/* Section Tabs & Production Release Gate */
+.section-tabs { border-bottom: 1px solid var(--border); background: rgba(18, 26, 38, 0.85); }
+.section-tabs-inner { max-width: 1440px; margin: 0 auto; padding: 0 24px; display: flex; gap: 6px; }
+.tab-btn {
+  appearance: none; background: transparent; border: none; border-bottom: 2px solid transparent;
+  color: var(--muted); padding: 11px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; transition: color 0.15s, border-color 0.15s;
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn.active { color: #f8fafc; border-bottom-color: var(--accent); }
+.tab-sub { font-weight: 400; font-size: 11.5px; color: var(--muted); }
+.tab-badge {
+  font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+}
+.tab-badge-prod { background: var(--red-soft); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+.tab-pane { display: flex; flex-direction: column; gap: 16px; }
+.tab-pane[hidden] { display: none !important; }
+
+.kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.release-guard-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 16px; border-radius: 10px;
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.14), rgba(245, 158, 11, 0.08));
+  border: 1px solid rgba(239, 68, 68, 0.42);
+}
+.rg-rules-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.rg-rule-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+}
+.rg-rule-card.rg-highlight { border-color: var(--red); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35); }
+.rg-rule-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.rg-rule-title { font-size: 14px; font-weight: 650; }
+.rg-effect { font-size: 12px; color: #fecaca; background: rgba(239, 68, 68, 0.1); border-left: 3px solid var(--red); padding: 6px 10px; border-radius: 4px; }
+.rg-checks { display: flex; flex-direction: column; gap: 6px; }
+.rg-check-row {
+  padding: 7px 9px; border-radius: 7px; border: 1px solid rgba(36, 50, 72, 0.9); background: rgba(11, 16, 24, 0.55);
+  font-size: 12px;
+}
+.rg-check-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rg-check-details { margin: 5px 0 0; padding-left: 16px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.rg-rule-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
+.rg-danger-box {
+  margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; font-size: 12px;
+  background: var(--red-soft); border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca;
+}
+.rg-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-wide { width: min(560px, 94vw); }
+.btn-danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+.btn-danger:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.b-prod { background: rgba(239, 68, 68, 0.22); color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.45); }
+@media (max-width: 1120px) {
+  .rg-rules-grid { grid-template-columns: 1fr; }
+  .kpi-grid-4 { grid-template-columns: repeat(2, 1fr); }
+  .rg-form-row { grid-template-columns: 1fr; }
+}
 
 /* Drawer & Modal */
 .drawer-backdrop, .modal-backdrop { position: fixed; inset: 0; background: rgba(3, 6, 12, 0.68); z-index: 40; }
