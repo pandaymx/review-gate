@@ -61,6 +61,14 @@ flowchart LR
   - Webhooks enforce HMAC SHA-256 (`x-forgejo-signature`, `x-gitea-signature`, `x-hub-signature-256`) or `X-Gitlab-Token` via `crypto.timingSafeEqual`.
   - Dashboard HTML, assets, read APIs, SSE stream, reports, and control endpoints enforce loopback / RFC1918 / Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) checks across peer IP, **every** `X-Forwarded-For` hop, and `X-Real-IP` unless `ALLOW_PUBLIC_DASHBOARD=true`.
 
+## Supported Git Providers & Verified Versions
+
+| Provider | Minimum / Recommended Version | Verified Version (E2E) | Webhook Auth | Merge Lock / Unlock | Release Pipeline Tracking |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Forgejo** | v7+ (Actions API v10+) | Forgejo v16 / v17 | HMAC SHA-256 (`x-forgejo-signature`) | Formal Review (`REQUEST_CHANGES` / `APPROVED`) + Commit Status | Native `/actions/runs` + `/actions/tasks` + `workflow_dispatch` |
+| **Gitea** | **v1.21+** (v1.23+ for `workflow_dispatch`, v1.24+ for `/actions/runs`) | **Gitea v1.22.6** (`gitea/gitea:1.22-rootless`) | HMAC SHA-256 (`x-gitea-signature`) | Formal Review (`REQUEST_CHANGES` / `APPROVED`) + Commit Status | Auto-fallback on `404` for `/compare` (via `/git/commits/{sha}` ancestry walk) and `/actions/runs` & `/actions/tasks` |
+| **GitLab (CE / EE)** | **v15.7+** (REST API v4; `/changes` fallback for older versions) | **GitLab CE v19.7.0** (`gitlab/gitlab-ce`) | Secret token (`X-Gitlab-Token`, timing-safe) | **Resolvable Discussion** thread (auto-resolve on pass, works on CE Free & EE) + Commit Status (`failed` / `success`) | Native `/pipelines?sha=` + `/pipelines/:id/jobs` + `POST /pipeline` + async `merge_commit_sha` polling |
+
 ## 10-Second Quickstart (Offline Demo)
 
 Try the live Mission Control dashboard, seeded history, report drawer, and interactive dry-run queue immediately without any Forgejo server or API key:

@@ -61,6 +61,14 @@ flowchart LR
   - Webhook 通过 `crypto.timingSafeEqual` 强制校验 HMAC SHA-256（`x-forgejo-signature`、`x-gitea-signature`、`x-hub-signature-256`）或 GitLab `X-Gitlab-Token`。
   - 除非显式设置 `ALLOW_PUBLIC_DASHBOARD=true`，否则控制台 HTML、静态资源、只读 API、SSE 流、报告文件及控制端点均会对 peer IP、**每一跳** `X-Forwarded-For` 以及 `X-Real-IP` 校验回环 / RFC1918 / Tailscale（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`）内网范围。
 
+## 支持的 Git 平台与实测版本矩阵
+
+| Git 平台 | 最低 / 推荐版本 | 实测验证版本（真容器 E2E） | Webhook 鉴权 | 锁/解锁合并机制 | Release Gate 流水线追踪 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Forgejo** | v7+（Actions API 推荐 v10+） | Forgejo v16 / v17 | HMAC SHA-256（`x-forgejo-signature`） | 正式 Review（`REQUEST_CHANGES` / `APPROVED`）+ Commit Status | 原生 `/actions/runs` + `/actions/tasks` + `workflow_dispatch` |
+| **Gitea** | **v1.21+**（`workflow_dispatch` 需 v1.23+，`/actions/runs` 需 v1.24+） | **Gitea v1.22.6**（`gitea/gitea:1.22-rootless`） | HMAC SHA-256（`x-gitea-signature`） | 正式 Review（`REQUEST_CHANGES` / `APPROVED`）+ Commit Status | `/compare` 404 时自动走 `/git/commits/{sha}` 祖先回溯；`/actions/runs` 与 `/actions/tasks` 返回 `404` 自动优雅降级 |
+| **GitLab（CE / EE）** | **v15.7+**（REST API v4；旧版自动降级 `/changes`） | **GitLab CE v19.7.0**（`gitlab/gitlab-ce`） | 密钥头（`X-Gitlab-Token`，恒定时间比对） | **Resolvable Discussion** 可解决讨论线程（通过后自动 `resolved: true`，CE 免费版即可用）+ Commit Status（`failed` / `success`） | 原生 `/pipelines?sha=` + `/pipelines/:id/jobs` + `POST /pipeline` + 异步 `merge_commit_sha` 轮询 |
+
 ## 10 秒快速体验（离线 Demo）
 
 无需 Forgejo 服务器或任何 API Key，立即可体验实时任务控制台、预置历史数据、报告抽屉与交互式 Dry-Run 队列：

@@ -21,7 +21,7 @@ import { createReviewGateServer } from './server.ts';
 import { appendRunHistory, readState } from './store.ts';
 import { buildReviewTargetUrl, decideReviewStrategy } from './strategy.ts';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 type ParsedFlags = Record<string, string | boolean>;
 
