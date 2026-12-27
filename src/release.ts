@@ -4,7 +4,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
-import { forgejoApi, normalizeRepo, splitRepo } from './forgejo.ts';
+import { HttpStatusError, forgejoApi, getRepoShortName, normalizeRepo, splitRepo } from './forgejo.ts';
+import {
+  dispatchGitLabPipeline,
+  fetchGitLabPipelineStatus,
+  listGitLabMrFiles,
+  listGitLabOpenIssues,
+  mergeGitLabMr,
+} from './providers/gitlab.ts';
 import type {
   LivePreflightProgress,
   OpenPrItem,
@@ -291,19 +298,29 @@ export async function runReleaseCheck(
   });
 
   try {
-    if (check.type === 'forgejo-issues') {
-      const norm = normalizeRepo(rule.repo, cfg.forgejoOrg);
-      const { owner, repo } = splitRepo(norm.fullRepo);
+    if (check.type === 'forgejo-issues' || check.type === 'git-issues') {
+      const norm = normalizeRepo(rule.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
       const blockerLabels = check.blockerLabels ?? ['pre-prod', 'release-blocker'];
       const warnLabels = check.warnLabels ?? ['qa:verify'];
-      const openIssues = await forgejoApi<Array<{ number: number; title: string; labels?: Array<{ name?: string }> }>>(
-        cfg,
-        `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=open&type=issues&limit=50`,
-      );
+      let normalizedIssues: Array<{ number: number; title: string; labels: string[] }> = [];
+      if (cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab') {
+        normalizedIssues = await listGitLabOpenIssues(cfg, norm.fullRepo);
+      } else {
+        const { owner, repo } = splitRepo(norm.fullRepo);
+        const openIssues = await forgejoApi<Array<{ number: number; title: string; labels?: Array<{ name?: string }> }>>(
+          cfg,
+          `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=open&type=issues&limit=50`,
+        );
+        normalizedIssues = (openIssues || []).map((issue) => ({
+          number: issue.number,
+          title: issue.title,
+          labels: (issue.labels || []).map((l) => String(l.name || '')).filter(Boolean),
+        }));
+      }
       const blockerHits: string[] = [];
       const warnHits: string[] = [];
-      for (const issue of openIssues || []) {
-        const names = (issue.labels || []).map((l) => String(l.name || '').toLowerCase());
+      for (const issue of normalizedIssues) {
+        const names = issue.labels.map((l) => l.toLowerCase());
         if (blockerLabels.some((lbl) => names.includes(lbl.toLowerCase()))) {
           blockerHits.push(`#${issue.number} ${issue.title} [${names.join(', ')}]`);
         } else if (warnLabels.some((lbl) => names.includes(lbl.toLowerCase()))) {
@@ -320,8 +337,8 @@ export async function runReleaseCheck(
     }
 
     if (check.type === 'sql-migrations') {
-      const norm = normalizeRepo(rule.repo, cfg.forgejoOrg);
-      const repoName = splitRepo(norm.fullRepo).repo;
+      const norm = normalizeRepo(rule.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
+      const repoName = getRepoShortName(norm.fullRepo);
       const candidateDir = check.dir
         ? (path.isAbsolute(check.dir)
           ? check.dir
@@ -333,11 +350,15 @@ export async function runReleaseCheck(
         return finish(res.status, res.summary, res.details);
       }
       if (ctx.prNumber) {
-        const { owner, repo } = splitRepo(norm.fullRepo);
-        const files = await forgejoApi<Array<{ filename?: string; status?: string }>>(
-          cfg,
-          `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${ctx.prNumber}/files`,
-        );
+        const files = (cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab')
+          ? await listGitLabMrFiles(cfg, norm.fullRepo, ctx.prNumber)
+          : await (async () => {
+              const { owner, repo } = splitRepo(norm.fullRepo);
+              return forgejoApi<Array<{ filename?: string; status?: string }>>(
+                cfg,
+                `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${ctx.prNumber}/files`,
+              );
+            })();
         const sqlPaths = (files || [])
           .map((f) => String(f.filename || ''))
           .filter((name) => name.toLowerCase().endsWith('.sql'));
@@ -953,7 +974,7 @@ function buildDemoPreflightChecks(rule: ProductionRule): ReleaseCheckResult[] {
   const checks = rule.checks || [];
   if (rule.id === 'api-prod-cluster') {
     return checks.map((c) => {
-      if (c.type === 'forgejo-issues') {
+      if (c.type === 'forgejo-issues' || c.type === 'git-issues') {
         return {
           id: c.id,
           name: c.name,
@@ -1182,49 +1203,72 @@ export async function approveAndExecuteRelease(
     executionDetail = `[dry-run] Would execute ${actionType} for ${rule.repo}${prNumber ? `#${prNumber}` : ` (${ref || 'main'})`} -> ${rule.target}.`;
   } else {
     try {
-      const norm = normalizeRepo(rule.repo, cfg.forgejoOrg);
-      const { owner, repo } = splitRepo(norm.fullRepo);
+      const norm = normalizeRepo(rule.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
+      const isGitLab = cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab';
       if (actionType === 'merge_pr') {
         if (!prNumber || prNumber <= 0) {
           throw new ReleaseGateError(400, 'prNumber is required for merge_pr action.');
         }
-        await forgejoApi(
-          cfg,
-          `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}/merge`,
-          {
-            method: 'POST',
-            body: {
-              Do: rule.mergeMethod || 'squash',
-              delete_branch_after_merge: true,
-            },
-          },
-        );
-        try {
-          const mergedPr = await forgejoApi(
+        if (isGitLab) {
+          const merged = await mergeGitLabMr(cfg, norm.fullRepo, prNumber, rule.mergeMethod || 'squash');
+          mergeCommitSha = merged.mergeCommitSha || headSha;
+        } else {
+          const { owner, repo } = splitRepo(norm.fullRepo);
+          await forgejoApi(
             cfg,
-            `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
-          ) as Record<string, unknown> | null;
-          mergeCommitSha = String(mergedPr?.merge_commit_sha || '').trim() || headSha;
-        } catch {
-          mergeCommitSha = headSha;
+            `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}/merge`,
+            {
+              method: 'POST',
+              body: {
+                Do: rule.mergeMethod || 'squash',
+                delete_branch_after_merge: true,
+              },
+            },
+          );
+          try {
+            const mergedPr = await forgejoApi(
+              cfg,
+              `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
+            ) as Record<string, unknown> | null;
+            mergeCommitSha = String(mergedPr?.merge_commit_sha || '').trim() || headSha;
+          } catch {
+            mergeCommitSha = headSha;
+          }
         }
         executionStatus = 'executed';
-        executionDetail = `Merged ${norm.fullRepo}#${prNumber}${mergeCommitSha ? ` (${mergeCommitSha.slice(0, 8)})` : ''} via ${rule.mergeMethod || 'squash'} -> ${rule.target}.`;
+        executionDetail = `Merged ${norm.fullRepo}${isGitLab ? '!' : '#'}${prNumber}${mergeCommitSha ? ` (${mergeCommitSha.slice(0, 8)})` : ''} via ${rule.mergeMethod || 'squash'} -> ${rule.target}.`;
       } else if (actionType === 'workflow_dispatch') {
-        if (!rule.workflowId) {
-          throw new ReleaseGateError(400, `workflowId is missing on rule ${rule.id}.`);
-        }
         const dispatchRef = (ref || 'main').trim();
-        await forgejoApi(
-          cfg,
-          `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(rule.workflowId)}/dispatches`,
-          {
-            method: 'POST',
-            body: { ref: dispatchRef },
-          },
-        );
-        executionStatus = 'executed';
-        executionDetail = `Dispatched ${rule.workflowId} on ${norm.fullRepo}@${dispatchRef} -> ${rule.target}.`;
+        if (isGitLab) {
+          const pl = await dispatchGitLabPipeline(cfg, norm.fullRepo, dispatchRef);
+          executionStatus = 'executed';
+          executionDetail = `Triggered GitLab pipeline${pl.id ? ` #${pl.id}` : ''} on ${norm.fullRepo}@${dispatchRef} -> ${rule.target}.`;
+        } else {
+          if (!rule.workflowId) {
+            throw new ReleaseGateError(400, `workflowId is missing on rule ${rule.id}.`);
+          }
+          const { owner, repo } = splitRepo(norm.fullRepo);
+          try {
+            await forgejoApi(
+              cfg,
+              `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(rule.workflowId)}/dispatches`,
+              {
+                method: 'POST',
+                body: { ref: dispatchRef },
+              },
+            );
+          } catch (dispatchErr) {
+            if (dispatchErr instanceof HttpStatusError && (dispatchErr.status === 404 || dispatchErr.status === 405)) {
+              throw new ReleaseGateError(
+                dispatchErr.status,
+                `workflow_dispatch API requires Forgejo or Gitea >= 1.23 (${dispatchErr.message})`,
+              );
+            }
+            throw dispatchErr;
+          }
+          executionStatus = 'executed';
+          executionDetail = `Dispatched ${rule.workflowId} on ${norm.fullRepo}@${dispatchRef} -> ${rule.target}.`;
+        }
       }
     } catch (err) {
       executionStatus = 'failed';
@@ -1469,21 +1513,45 @@ async function syncReleaseRunOnce(
   rule: ProductionRule | undefined,
   opts: ReleaseTrackerOptions,
 ): Promise<{ run: ReleaseRunRecord; pipelineState: 'waiting' | 'running' | 'success' | 'failed' }> {
-  const norm = normalizeRepo(run.repo, cfg.forgejoOrg);
-  const { owner, repo } = splitRepo(norm.fullRepo);
+  const norm = normalizeRepo(run.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
   const targetSha = run.mergeCommitSha || run.headSha;
   if (!targetSha) return { run, pipelineState: 'waiting' };
 
-  const [runsPayload, tasksPayload] = await Promise.all([
-    forgejoApi(cfg, `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?limit=15`),
-    forgejoApi(cfg, `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/tasks?limit=30`),
-  ]);
-  const matched = matchForgejoPipeline(runsPayload, tasksPayload, {
-    commitSha: targetSha,
-    deployWorkflows: rule?.deployWorkflows,
-    branch: run.ref,
-    sinceMs: parseMs(run.startedAt),
-  });
+  let matched: {
+    workflowRun: ReleaseWorkflowRunInfo | null;
+    jobs: ReleasePipelineJob[];
+    pipelineState: 'waiting' | 'running' | 'success' | 'failed';
+  };
+  if (cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab') {
+    matched = await fetchGitLabPipelineStatus(cfg, norm.fullRepo, {
+      commitSha: targetSha,
+      sinceMs: parseMs(run.startedAt),
+    });
+  } else {
+    const { owner, repo } = splitRepo(norm.fullRepo);
+    const [runsRes, tasksRes] = await Promise.allSettled([
+      forgejoApi(cfg, `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?limit=15`),
+      forgejoApi(cfg, `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/tasks?limit=30`),
+    ]);
+    let runsPayload: unknown = { workflow_runs: [] };
+    if (runsRes.status === 'fulfilled') {
+      runsPayload = runsRes.value;
+    } else if (!(runsRes.reason instanceof HttpStatusError && runsRes.reason.status === 404)) {
+      throw runsRes.reason;
+    }
+    let tasksPayload: unknown = { workflow_runs: [] };
+    if (tasksRes.status === 'fulfilled') {
+      tasksPayload = tasksRes.value;
+    } else if (!(tasksRes.reason instanceof HttpStatusError && tasksRes.reason.status === 404)) {
+      throw tasksRes.reason;
+    }
+    matched = matchForgejoPipeline(runsPayload, tasksPayload, {
+      commitSha: targetSha,
+      deployWorkflows: rule?.deployWorkflows,
+      branch: run.ref,
+      sinceMs: parseMs(run.startedAt),
+    });
+  }
   if (matched.workflowRun) run.workflowRun = matched.workflowRun;
   if (matched.jobs.length > 0 || run.jobs.length === 0) run.jobs = matched.jobs;
   if (matched.pipelineState === 'running') {

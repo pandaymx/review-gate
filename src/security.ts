@@ -78,6 +78,20 @@ export function verifyHmacSignature(
   return crypto.timingSafeEqual(Buffer.from(providedHex, 'hex'), Buffer.from(expectedHex, 'hex'));
 }
 
+export function verifyGitLabWebhookToken(
+  secret: string,
+  headers: IncomingHttpHeaders | Record<string, string | string[] | undefined>,
+): boolean {
+  if (!secret) return false;
+  const raw = headers['x-gitlab-token'];
+  const provided = (Array.isArray(raw) ? raw[0] : raw || '').trim();
+  if (!provided) return false;
+  const expectedBuf = Buffer.from(secret, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
 export function isSafeReportFilename(filename: string): boolean {
   if (!filename || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
     return false;

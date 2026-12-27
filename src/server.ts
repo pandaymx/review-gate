@@ -6,14 +6,15 @@ import { EMBEDDED_ASSETS } from './embedded-assets.ts';
 import {
   HttpStatusError,
   fetchCompareDelta,
-  forgejoApi,
+  getPrMeta,
+  getRepoShortName,
   listOpenPrs,
   normalizeRepo,
   notifyAlertWebhook,
   postCommitStatus,
   postIdempotentComment,
-  splitRepo,
 } from './forgejo.ts';
+import { parseGitLabWebhook } from './providers/gitlab.ts';
 import { buildReviewPrompt } from './prompt.ts';
 import {
   ReleaseGateError,
@@ -28,7 +29,12 @@ import {
   syncReleaseRunByApprovalId,
 } from './release.ts';
 import { createReviewRunner } from './runners/index.ts';
-import { isInternalRequest, isSafeReportFilename, verifyHmacSignature } from './security.ts';
+import {
+  isInternalRequest,
+  isSafeReportFilename,
+  verifyGitLabWebhookToken,
+  verifyHmacSignature,
+} from './security.ts';
 import {
   appendRunHistory,
   computeDashboardStats,
@@ -226,6 +232,7 @@ export function createReviewGateServer(
         autoCommitStatus: cfg.autoCommitStatus,
         commitStatusContext: cfg.commitStatusContext,
         reviewDraftPrs: cfg.reviewDraftPrs,
+        gitProvider: cfg.gitProvider,
         forgejoOrg: cfg.forgejoOrg,
         forgejoPublicBaseUrl: cfg.forgejoPublicBaseUrl,
         dashboardUrl: cfg.dashboardUrl,
@@ -368,7 +375,7 @@ export function createReviewGateServer(
           submitReview: cfg.autoRequestChanges,
           prAuthor: task.prAuthor,
           durationMs,
-          provider: 'forgejo',
+          provider: cfg.gitProvider,
           reviewMode: task.reviewMode,
           prevSha: task.prevSha,
           prevCounts: task.prevCounts,
@@ -576,7 +583,7 @@ export function createReviewGateServer(
     deltaSummary?: ReviewTask['deltaSummary'];
     runId?: string;
   }): ReviewTask {
-    const repoName = input.repo.split('/')[1] || input.repo;
+    const repoName = getRepoShortName(input.repo);
     const shortSha = input.headSha.slice(0, 12);
     const resolvedRunId = input.runId || formatRunId(repoName, input.prNumber);
     const suffix = input.dryRun ? '_dryrun.md' : '.md';
@@ -769,7 +776,7 @@ export function createReviewGateServer(
         source: input.source || 'webhook',
       }, cfg.statePath);
       appendRunHistory({
-        run_id: `carry-${formatRunId(input.repo.split('/')[1] || input.repo, input.prNumber)}`,
+        run_id: `carry-${formatRunId(getRepoShortName(input.repo), input.prNumber)}`,
         repo: input.repo,
         pr: input.prNumber,
         title: input.title || '',
@@ -809,7 +816,7 @@ export function createReviewGateServer(
       };
     }
 
-    const repoName = input.repo.split('/')[1] || input.repo;
+    const repoName = getRepoShortName(input.repo);
     const runId = formatRunId(repoName, input.prNumber);
     const useIncremental = Boolean(
       (strategy.mode === 'incremental' || (strategy.mode === 'carry_forward' && input.dryRun))
@@ -1180,7 +1187,7 @@ export function createReviewGateServer(
       const requestedMode = typeof payload.mode === 'string' ? payload.mode.trim().toLowerCase() : 'auto';
 
       try {
-        const norm = normalizeRepo(payload.repo, cfg.forgejoOrg);
+        const norm = normalizeRepo(payload.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
         let headSha = '';
         let headRef = '';
         let baseRef = '';
@@ -1198,26 +1205,18 @@ export function createReviewGateServer(
           htmlUrl = demoPr?.html_url || '';
           prAuthor = demoPr?.author || 'demo-user';
         } else {
-          const { owner, repo } = splitRepo(norm.fullRepo);
-          const pr = await forgejoApi<{
-            head?: { sha?: string; ref?: string };
-            base?: { ref?: string };
-            title?: string;
-            html_url?: string;
-            user?: { login?: string };
-            changed_files?: number;
-          }>(cfg, `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`);
-          headSha = String(pr.head?.sha || '');
+          const prMeta = await getPrMeta(cfg, norm.fullRepo, prNumber);
+          headSha = prMeta.headSha;
           if (!headSha) {
-            sendJson(res, 400, { error: 'PR head.sha missing from Forgejo response' });
+            sendJson(res, 400, { error: 'PR/MR head SHA missing from Git provider response' });
             return;
           }
-          headRef = String(pr.head?.ref || '');
-          baseRef = String(pr.base?.ref || '');
-          title = String(pr.title || '');
-          htmlUrl = String(pr.html_url || '');
-          prAuthor = String(pr.user?.login || '');
-          changedFilesCount = Number(pr.changed_files || 0);
+          headRef = prMeta.headRef;
+          baseRef = prMeta.baseRef;
+          title = prMeta.title;
+          htmlUrl = prMeta.htmlUrl;
+          prAuthor = prMeta.author;
+          changedFilesCount = prMeta.changedFilesCount;
         }
 
         const dispatch = await resolveAndDispatchPrReview({
@@ -1285,19 +1284,16 @@ export function createReviewGateServer(
         return;
       }
       try {
-        const norm = normalizeRepo(payload.repo, cfg.forgejoOrg);
-        const { owner, repo } = splitRepo(norm.fullRepo);
-        const pr = await forgejoApi<{ head?: { sha?: string }; title?: string; html_url?: string }>(
-          cfg,
-          `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
-        );
-        const headSha = String(pr.head?.sha || '');
+        const norm = normalizeRepo(payload.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
+        const repoShort = getRepoShortName(norm.fullRepo);
+        const prMeta = await getPrMeta(cfg, norm.fullRepo, prNumber);
+        const headSha = prMeta.headSha;
         if (!headSha) {
-          sendJson(res, 400, { error: 'PR head.sha missing from Forgejo response' });
+          sendJson(res, 400, { error: 'PR/MR head SHA missing from Git provider response' });
           return;
         }
         const description = `[override by ${actor}] ${reason}`.slice(0, 140);
-        const overrideRunId = `override-${Date.now()}-${repo}-pr${prNumber}`;
+        const overrideRunId = `override-${Date.now()}-${repoShort}-pr${prNumber}`;
         const stRes = await postCommitStatus(cfg, {
           repoInput: norm.fullRepo,
           sha: headSha,
@@ -1306,16 +1302,16 @@ export function createReviewGateServer(
           context: cfg.commitStatusContext,
           targetUrl: buildReviewTargetUrl(cfg.dashboardUrl, {
             runId: overrideRunId,
-            fallbackUrl: String(pr.html_url || ''),
+            fallbackUrl: prMeta.htmlUrl,
           }),
         });
         appendRunHistory({
           run_id: overrideRunId,
           repo: norm.fullRepo,
           pr: prNumber,
-          title: String(pr.title || ''),
+          title: prMeta.title,
           head_sha: headSha,
-          html_url: String(pr.html_url || ''),
+          html_url: prMeta.htmlUrl,
           action: 'override_pass',
           source: 'dashboard',
           actor,
@@ -1363,20 +1359,16 @@ export function createReviewGateServer(
         return;
       }
       try {
-        const norm = normalizeRepo(payload.repo, cfg.forgejoOrg);
+        const norm = normalizeRepo(payload.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
         const state = readState(cfg.statePath);
         const storedPrev = state.reviews[`${norm.fullRepo}#${prNumber}`] || null;
         let headSha = typeof payload.headSha === 'string' && payload.headSha.trim() ? payload.headSha.trim() : '';
         let changedFilesCount = 0;
 
         if (!demoMode) {
-          const { owner, repo } = splitRepo(norm.fullRepo);
-          const pr = await forgejoApi<{ head?: { sha?: string }; changed_files?: number }>(
-            cfg,
-            `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
-          );
-          if (!headSha) headSha = String(pr.head?.sha || '');
-          changedFilesCount = Number(pr.changed_files || 0);
+          const prMeta = await getPrMeta(cfg, norm.fullRepo, prNumber);
+          if (!headSha) headSha = prMeta.headSha;
+          changedFilesCount = prMeta.changedFilesCount;
         } else if (!headSha) {
           headSha = demoOpenPrs.find((p) => p.repo === norm.fullRepo && p.number === prNumber)?.head_sha || '';
         }
@@ -1429,12 +1421,95 @@ export function createReviewGateServer(
       return;
     }
 
-    if (req.method === 'POST' && (url.pathname === '/api/v1/webhooks/forgejo/pr' || url.pathname === '/api/v1/webhooks/pr')) {
+    if (
+      req.method === 'POST'
+      && (
+        url.pathname === '/api/v1/webhooks/forgejo/pr'
+        || url.pathname === '/api/v1/webhooks/gitea/pr'
+        || url.pathname === '/api/v1/webhooks/gitlab/mr'
+        || url.pathname === '/api/v1/webhooks/pr'
+      )
+    ) {
       let rawBody: Buffer;
       try {
         rawBody = await readRawBody(req);
       } catch (err) {
         sendJson(res, 413, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+
+      const hasForgejoOrGiteaHeader = Boolean(getHeader(req, [
+        'x-forgejo-event-type',
+        'x-forgejo-event',
+        'x-forgejo-signature',
+        'x-gitea-event',
+        'x-gitea-signature',
+        'x-github-event',
+        'x-hub-signature-256',
+      ]));
+      const isGitLabWebhook = url.pathname === '/api/v1/webhooks/gitlab/mr'
+        || Boolean(getHeader(req, ['x-gitlab-event', 'x-gitlab-token']))
+        || (cfg.gitProvider === 'gitlab' && !hasForgejoOrGiteaHeader);
+
+      if (isGitLabWebhook) {
+        if (!cfg.webhookSecret || !verifyGitLabWebhookToken(cfg.webhookSecret, req.headers)) {
+          sendJson(res, 401, { error: 'invalid webhook token' });
+          return;
+        }
+        let payload: Record<string, unknown>;
+        try {
+          payload = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+        } catch {
+          sendJson(res, 400, { error: 'invalid json body' });
+          return;
+        }
+        const parsed = parseGitLabWebhook(req.headers, payload);
+        if (parsed.status === 'ignored') {
+          sendJson(res, 200, { status: 'ignored', reason: parsed.reason });
+          return;
+        }
+        if (parsed.draft && !cfg.reviewDraftPrs) {
+          sendJson(res, 200, { status: 'ignored', reason: 'draft_pr' });
+          return;
+        }
+        if (!parsed.repo || !parsed.repo.includes('/') || !Number.isFinite(parsed.prNumber) || parsed.prNumber <= 0 || !parsed.headSha) {
+          sendJson(res, 400, { error: 'missing required merge_request fields (project.path_with_namespace/iid/last_commit.id)' });
+          return;
+        }
+        const dryRun = getHeader(req, ['x-review-gate-dry-run']).toLowerCase() === 'true';
+        const dispatch = await resolveAndDispatchPrReview({
+          repo: parsed.repo,
+          prNumber: parsed.prNumber,
+          headSha: parsed.headSha,
+          headRef: parsed.headRef,
+          baseRef: parsed.baseRef,
+          title: parsed.title,
+          htmlUrl: parsed.htmlUrl,
+          prAuthor: parsed.prAuthor,
+          prChangedFilesCount: parsed.changedFilesCount,
+          action: parsed.action,
+          source: 'webhook',
+          dryRun,
+          requestedMode: 'auto',
+        });
+        if (dispatch.dispatched === 'already_reviewed' || dispatch.dispatched === 'carried_forward') {
+          sendJson(res, 200, { status: dispatch.dispatched, ...dispatch });
+          return;
+        }
+        const task = dispatch.task as ReviewTask;
+        const strategy = dispatch.strategy as { reason?: string } | undefined;
+        sendJson(res, 202, {
+          status: 'accepted',
+          run_id: task.runId,
+          repo: task.repo,
+          pr: task.prNumber,
+          head_sha: task.headSha,
+          dry_run: task.dryRun,
+          review_mode: task.reviewMode,
+          strategy_reason: strategy?.reason || null,
+          report_path: task.reportPath,
+          queue_length: queue.length,
+        });
         return;
       }
 

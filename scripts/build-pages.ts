@@ -56,6 +56,7 @@ export function buildPagesBundle(outDir: string = path.join(rootDir, 'pages-dist
         autoCommitStatus: cfg.autoCommitStatus,
         commitStatusContext: cfg.commitStatusContext,
         reviewDraftPrs: cfg.reviewDraftPrs,
+        gitProvider: 'forgejo',
         forgejoOrg: 'acme',
         forgejoPublicBaseUrl: 'https://git.example.com',
         dashboardUrl: 'https://pandaymx.github.io/review-gate/',

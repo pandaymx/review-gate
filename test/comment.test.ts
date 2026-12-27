@@ -111,3 +111,48 @@ test('round-based placement, archival, and visual PR formatting', () => {
   assert.match(round2, /review-gate override-pass --repo acme\/api-gateway --pr 42/);
   assert.equal(formatVisualPrComment({ fullRepo: 'acme/api-gateway', prNumber: 42, body: round2 }), round2);
 });
+
+test('GitLab formatting uses /-/blob, /-/commit, and omits GitHub alert tags', () => {
+  const linkified = linkifyCodeLocations('See `src/app/auth.ts:42-50` here.', {
+    publicBaseUrl: 'https://gitlab.example.com',
+    fullRepo: 'acme/platform/api',
+    headSha: 'cafebabe1234',
+    provider: 'gitlab',
+  });
+  assert.match(
+    linkified,
+    /\[`src\/app\/auth\.ts:42-50`\]\(https:\/\/gitlab\.example\.com\/acme\/platform\/api\/-\/blob\/cafebabe1234\/src\/app\/auth\.ts#L42-50\)/,
+  );
+
+  const visual = formatVisualPrComment({
+    fullRepo: 'acme/platform/api',
+    prNumber: 7,
+    headSha: 'cafebabe1234',
+    verdict: 'REQUEST_CHANGES',
+    counts: { blocker: 0, high: 1, medium: 0, low: 0 },
+    body: 'See `src/app/auth.ts:42`.',
+    publicBaseUrl: 'https://gitlab.example.com',
+    provider: 'gitlab',
+    botDisplayName: 'review-bot',
+  });
+  assert.doesNotMatch(visual, /\[!(?:CAUTION|WARNING|TIP|NOTE)\]/);
+  assert.match(visual, /\/acme\/platform\/api\/-\/commit\/cafebabe1234/);
+  assert.match(visual, /\/acme\/platform\/api\/-\/blob\/cafebabe1234\/src\/app\/auth\.ts#L42/);
+  assert.match(visual, /failed/);
+  assert.match(visual, /resolve the `review-bot` lock discussion thread/);
+
+  const archived = archivePriorPrComment(
+    '<!-- review-gate:v1 repo=acme/platform/api pr=7 sha=cafebabe1234 round=1 -->\n# R1',
+    {
+      repo: 'acme/platform/api',
+      prNumber: 7,
+      oldRound: 1,
+      oldSha: 'cafebabe1234',
+      newRound: 2,
+      newSha: 'deadbeef5678',
+      provider: 'gitlab',
+    },
+  );
+  assert.doesNotMatch(archived, /\[!NOTE\]/);
+  assert.match(archived, /Round 1 review archived/);
+});

@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 **[Live Interactive Demo (GitHub Pages)](https://pandaymx.github.io/review-gate/)** — browser-side static sandbox seeded with the exact same demo dataset (`Overview`, `Code Gate`, `Release Gate`, 6-stage pipelines & drift alerts; zero backend required).
 
-**Zero-runtime-dependency, self-hosted AI PR review & production release gate for Forgejo & Gitea** — combining a **Code Gate** (3-tier smart re-review, round-based collapsible PR comments, formal lock/unlock, pluggable runners, live SSE dashboard) with a hard-isolated **Release Gate** (declarative production-impact badges, read-only preflight checks, exact target-phrase approval guard, optional approval token, and append-only JSONL audit ledger).
+**Zero-runtime-dependency, self-hosted AI PR/MR review & production release gate for Forgejo, Gitea & GitLab** — combining a **Code Gate** (3-tier smart re-review, round-based collapsible PR/MR comments, formal lock/unlock, pluggable runners, live SSE dashboard) with a hard-isolated **Release Gate** (declarative production-impact badges, read-only preflight checks, exact target-phrase approval guard, optional approval token, and append-only JSONL audit ledger).
 
 Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs: runs directly on **Bun** or **Node.js 22.18+/24+**, and compiles into a single self-contained binary with embedded UI assets.
 
@@ -12,7 +12,7 @@ Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs
 
 ```mermaid
 flowchart LR
-  Forgejo["Forgejo / Gitea Webhook"] -->|"HMAC SHA-256"| Gate["review-gate Server"]
+  Forgejo["Forgejo / Gitea / GitLab Webhook"] -->|"HMAC SHA-256 / X-Gitlab-Token"| Gate["review-gate Server"]
   Gate --> Code["Code Gate\n(3-Tier Smart PR Review)"]
   Gate --> Release["Release Gate\n(Production Pre-flight & Approval)"]
   Code --> Runner["Pluggable Runner\n(openai-compatible / command / agy / mock)"]
@@ -30,9 +30,9 @@ flowchart LR
   - `incremental`: Small follow-up diffs (up to 15 commits / 20 files / 60 KB) run a delta re-review that checks whether prior findings were fixed before auditing new lines.
   - `full`: Initial reviews, rebased/force-pushed branches, missing baseline reports, or oversized changes fall back cleanly to full review.
 - **True Merge Gate Lifecycle**:
-  - Posts `pending` → `success` / `failure` / `error` Commit Status checks (140-char bounded with deep-link URLs to the dashboard report).
-  - Submits formal `REQUEST_CHANGES` on blocking findings, skips self-authored PRs to avoid `422`, deduplicates repeat pushes, and automatically submits `APPROVE` to lift its own prior block once resolved.
-  - Ships an audited `override-pass` escape hatch for repository Owners.
+  - Posts `pending` → `success` / `failure` / `error` Commit Status checks on Forgejo/Gitea (or `pending` → `success` / `failed` on GitLab) with 140-char bounded summaries and deep-link URLs to the dashboard report.
+  - Submits formal `REQUEST_CHANGES` on blocking findings in Forgejo/Gitea (or creates an unresolved **Resolvable Discussion** lock thread on GitLab CE/EE), skips self-authored PRs/MRs to avoid `422`, deduplicates repeat pushes, and automatically submits `APPROVE` / resolves the lock discussion once resolved.
+  - Ships an audited `override-pass` escape hatch for repository Owners / Maintainers.
 - **Round-Based Visual PR Comments**:
   - Re-running the same SHA updates the active comment in place (`PATCH`).
   - Pushing a new SHA posts a fresh Round `N` report (with `B 1→0` delta summary) and archives the previous round inside a collapsed `<details>` block.
@@ -53,8 +53,12 @@ flowchart LR
   - `command`: Shell command adapter with safe POSIX single-quote escaped placeholders (`{promptFile}`, `{reportPath}`, `{repo}`, `{pr}`, `{headSha}`, `{mode}`, `{timeoutSeconds}`, `{repoDir}`, `{deltaPath}`) and `RG_*` env vars.
   - `agy`: Native Antigravity CLI adapter with live log turn/worker tracking.
   - `mock`: Deterministic offline runner powering `review-gate demo` and tests.
+- **Multi-Provider Git Support (Forgejo · Gitea 1.21+ · GitLab CE/EE)**:
+  - Unified `GIT_PROVIDER=forgejo|gitea|gitlab` + `GIT_BASE_URL` / `GIT_PUBLIC_BASE_URL` / `GIT_TOKEN` / `GIT_ORG` config (100% backward compatible with `FORGEJO_*`).
+  - **Gitea 1.22+**: Automatically falls back to linear first-parent ancestry walk (`/git/commits/{sha}`) when `/compare/{baseSha}...{headSha}` returns `404 BaseNotExist`, and degrades gracefully when `/actions/runs` or `/actions/tasks` returns `404`.
+  - **GitLab REST v4**: Supports nested subgroups (`group/sub/project`), ignores noisy MR `update` webhooks without `oldrev`, converts JSON `/diffs` to unified diff, renders GitLab-safe `/-/blob` & `/-/commit` links (no raw GitHub alert tags), uses Resolvable Discussions for CE-compatible lock/unlock, polls async `merge_commit_sha`, and tracks `/pipelines` + `/jobs`.
 - **Security by Default**:
-  - Webhooks enforce HMAC SHA-256 (`x-forgejo-signature`, `x-gitea-signature`, `x-hub-signature-256`) via `crypto.timingSafeEqual`.
+  - Webhooks enforce HMAC SHA-256 (`x-forgejo-signature`, `x-gitea-signature`, `x-hub-signature-256`) or `X-Gitlab-Token` via `crypto.timingSafeEqual`.
   - Dashboard HTML, assets, read APIs, SSE stream, reports, and control endpoints enforce loopback / RFC1918 / Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) checks across peer IP, **every** `X-Forwarded-For` hop, and `X-Real-IP` unless `ALLOW_PUBLIC_DASHBOARD=true`.
 
 ## 10-Second Quickstart (Offline Demo)
@@ -89,13 +93,14 @@ Open `http://127.0.0.1:48097` and click **Dry-Run** on `acme/api-gateway#42` to 
    bun run build:binary
    ./dist/review-gate serve --env ./.env
    ```
-3. Configure a Forgejo/Gitea **Webhook** (repository or organization level):
-   - Target URL: `https://<your-host>/api/v1/webhooks/forgejo/pr`
-   - Secret: same value as `WEBHOOK_SECRET`
-   - Events: `Pull Request`, `Pull Request Synchronized`
+3. Configure a **Webhook** (repository, group, or organization level):
+   - Forgejo: `https://<your-host>/api/v1/webhooks/forgejo/pr` (HMAC SHA-256 `WEBHOOK_SECRET`, events: `Pull Request`, `Pull Request Synchronized`)
+   - Gitea: `https://<your-host>/api/v1/webhooks/gitea/pr` (HMAC SHA-256 `WEBHOOK_SECRET`, events: `Pull Request`)
+   - GitLab: `https://<your-host>/api/v1/webhooks/gitlab/mr` (`Secret token = WEBHOOK_SECRET` sent via `X-Gitlab-Token`, trigger: `Merge request events`; title/label edits without `oldrev` are ignored automatically)
+   - Generic auto-detected route: `https://<your-host>/api/v1/webhooks/pr`
 4. Enable Branch Protection on target branches:
-   - Require status check: `Review Gate` (or your `COMMIT_STATUS_CONTEXT`)
-   - Enable `Block on rejected reviews` if using `AUTO_REQUEST_CHANGES=true`
+   - Forgejo / Gitea: require status check `Review Gate` (or `COMMIT_STATUS_CONTEXT`) and enable `Block on rejected reviews` if using `AUTO_REQUEST_CHANGES=true`.
+   - GitLab: enable *Pipelines must succeed* (for `Review Gate` commit status) and *All threads must be resolved* (for Resolvable Discussion lock/unlock on both GitLab CE and EE).
 
 ## Runner Configuration Examples
 
@@ -151,7 +156,7 @@ Keep high-frequency PR reviews and high-risk production approvals inside **one s
    - Define `productionRules[]` matching `repo` + `branch` / `tagPattern` (e.g., static docs synced to edge CDN on merge, or service `v*` rolling deploys).
    - Open PRs matching a rule automatically receive a red **`PROD · <target>`** badge in **Code Gate** with a one-click jump to **Release Gate**.
 2. Attach pluggable read-only pre-flight checks (`checks[]`):
-   - `forgejo-issues`: fails on open `pre-prod` / `release-blocker` issues, warns on `qa:verify`.
+   - `git-issues` (alias `forgejo-issues`): fails on open `pre-prod` / `release-blocker` issues, warns on `qa:verify` across Forgejo, Gitea, and GitLab.
    - `sql-migrations`: static scanner for `DROP TABLE`, `DROP COLUMN`, `TRUNCATE TABLE`, `ADD ... NOT NULL` without `DEFAULT`, and locking `CREATE INDEX` without `CONCURRENTLY`.
    - `http-artifact`: HEAD/GET check for published artifacts/manifests.
    - `sonar-gate`: queries SonarQube `/api/qualitygates/project_status`.

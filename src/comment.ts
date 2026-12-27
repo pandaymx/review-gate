@@ -134,6 +134,7 @@ export function archivePriorPrComment(
     newCommentId = null,
     newCommentUrl = '',
     markerPrefix = DEFAULT_COMMENT_MARKER_PREFIX,
+    provider = 'forgejo',
   }: {
     repo?: string;
     prNumber?: number;
@@ -144,6 +145,7 @@ export function archivePriorPrComment(
     newCommentId?: number | string | null;
     newCommentUrl?: string;
     markerPrefix?: string;
+    provider?: 'forgejo' | 'gitea' | 'gitlab' | 'github';
   } = {},
 ): string {
   const raw = String(oldBody || '').trim();
@@ -173,11 +175,14 @@ export function archivePriorPrComment(
     ? ` · [#${newCommentId || 'latest'}](${newCommentUrl})`
     : (newCommentId ? ` · #${newCommentId}` : '');
 
+  const headerLine = provider === 'gitlab'
+    ? `> **Round ${resolvedOldRound} review archived** (\`${oldShort8}\` · \`${summary.verdict}\` · B=${b} / H=${h} / M=${m} / L=${l})`
+    : `> [!NOTE]\n> **Round ${resolvedOldRound} review archived** (\`${oldShort8}\` · \`${summary.verdict}\` · B=${b} / H=${h} / M=${m} / L=${l})`;
+
   return [
     `${markerPrefix} repo=${resolvedRepo} pr=${resolvedPr} sha=${resolvedOldSha12} round=${resolvedOldRound} archived=1 -->`,
     ARCHIVED_MARKER,
-    '> [!NOTE]',
-    `> **Round ${resolvedOldRound} review archived** (\`${oldShort8}\` · \`${summary.verdict}\` · B=${b} / H=${h} / M=${m} / L=${l})`,
+    headerLine,
     `> Superseded by **Round ${newRound}** (\`${newShort8}\`${newRef}). Kept for audit history.`,
     '',
     `<details><summary>Expand Round ${resolvedOldRound} report (\`${oldShort8}\`)</summary>`,
@@ -209,7 +214,17 @@ export function computeRiskMeter(counts: Partial<SeverityCounts> = {}): {
 
 export function linkifyCodeLocations(
   markdown: string,
-  { publicBaseUrl = '', fullRepo = '', headSha = '' }: { publicBaseUrl?: string; fullRepo?: string; headSha?: string } = {},
+  {
+    publicBaseUrl = '',
+    fullRepo = '',
+    headSha = '',
+    provider = 'forgejo',
+  }: {
+    publicBaseUrl?: string;
+    fullRepo?: string;
+    headSha?: string;
+    provider?: 'forgejo' | 'gitea' | 'gitlab' | 'github';
+  } = {},
 ): string {
   const base = publicBaseUrl.replace(/\/+$/, '');
   const repo = fullRepo.trim();
@@ -222,9 +237,14 @@ export function linkifyCodeLocations(
   return parts.map((chunk, idx) => {
     if (idx % 2 === 1) return chunk;
     return chunk.replace(locRe, (_full, filePath: string, startLine: string, endLine?: string) => {
-      const anchor = endLine ? `#L${startLine}-L${endLine}` : `#L${startLine}`;
+      const anchor = provider === 'gitlab'
+        ? (endLine ? `#L${startLine}-${endLine}` : `#L${startLine}`)
+        : (endLine ? `#L${startLine}-L${endLine}` : `#L${startLine}`);
       const label = endLine ? `${filePath}:${startLine}-${endLine}` : `${filePath}:${startLine}`;
-      return `[\`${label}\`](${base}/${repo}/src/commit/${sha}/${filePath}${anchor})`;
+      const fileUrl = provider === 'gitlab'
+        ? `${base}/${repo}/-/blob/${sha}/${filePath}${anchor}`
+        : `${base}/${repo}/src/commit/${sha}/${filePath}${anchor}`;
+      return `[\`${label}\`](${fileUrl})`;
     });
   }).join('');
 }
@@ -304,6 +324,7 @@ export function formatVisualPrComment({
   prevSha = '',
   round = 1,
   prevCounts = null,
+  provider = 'forgejo',
 }: {
   fullRepo: string;
   prNumber: number;
@@ -321,6 +342,7 @@ export function formatVisualPrComment({
   prevSha?: string;
   round?: number;
   prevCounts?: Partial<SeverityCounts> | null;
+  provider?: 'forgejo' | 'gitea' | 'gitlab' | 'github';
 }): string {
   const rawBody = String(body || '').trim();
   if (rawBody.includes(VISUAL_HEADER_MARKER)) {
@@ -341,13 +363,15 @@ export function formatVisualPrComment({
 
   const enhancedBody = linkifyCodeLocations(
     collapseVerboseSections(bodyWithoutSummary, { blocker, high, medium, low }),
-    { publicBaseUrl, fullRepo, headSha },
+    { publicBaseUrl, fullRepo, headSha, provider },
   );
 
   const base = publicBaseUrl.replace(/\/+$/, '');
   const shortSha = headSha.slice(0, 8) || 'HEAD';
   const commitUrl = base
-    ? (headSha ? `${base}/${fullRepo}/commit/${headSha}` : `${base}/${fullRepo}/pulls/${prNumber}`)
+    ? (provider === 'gitlab'
+      ? (headSha ? `${base}/${fullRepo}/-/commit/${headSha}` : `${base}/${fullRepo}/-/merge_requests/${prNumber}`)
+      : (headSha ? `${base}/${fullRepo}/commit/${headSha}` : `${base}/${fullRepo}/pulls/${prNumber}`))
     : '';
   const commitRef = commitUrl ? `[\`${shortSha}\`](${commitUrl})` : `\`${shortSha}\``;
   const meter = computeRiskMeter({ blocker, high, medium, low });
@@ -360,8 +384,12 @@ export function formatVisualPrComment({
     alertKind = 'CAUTION';
     headline = 'AI Review Verdict: REQUEST_CHANGES (merge blocked)';
     gateBadge = '`Blocked`';
-    statusText = autoCommitStatus ? `\`${commitStatusContext} = failure\`` : 'disabled';
-    if (autoRequestChanges) statusText += ' · Review `REQUEST_CHANGES`';
+    statusText = autoCommitStatus
+      ? `\`${commitStatusContext} = ${provider === 'gitlab' ? 'failed' : 'failure'}\``
+      : 'disabled';
+    if (autoRequestChanges) {
+      statusText += provider === 'gitlab' ? ' · Discussion lock' : ' · Review `REQUEST_CHANGES`';
+    }
   } else if (resolvedVerdict === 'APPROVE') {
     alertKind = 'TIP';
     headline = 'AI Review Verdict: APPROVE (ready to merge)';
@@ -392,7 +420,7 @@ export function formatVisualPrComment({
   const headerLines = [
     hiddenSummary || null,
     VISUAL_HEADER_MARKER,
-    `> [!${alertKind}]`,
+    provider === 'gitlab' ? null : `> [!${alertKind}]`,
     `> **${headline}**`,
     `> Commit: ${commitRef}${roundTag}${deltaTag}${modeTag} · Risk: \`${meter.bar}\` **${meter.score}/100** (${meter.level}) · Gate: ${statusText}`,
     '',
@@ -406,12 +434,15 @@ export function formatVisualPrComment({
   const durationLabel = durationMs > 0 ? ` · ${Math.round(durationMs / 1000)}s` : '';
   const footerParts = [VISUAL_FOOTER_MARKER];
   if (resolvedVerdict === 'REQUEST_CHANGES') {
+    const dismissInstruction = provider === 'gitlab'
+      ? `1. Project Maintainers can resolve the \`${botDisplayName}\` lock discussion thread in this MR.`
+      : `1. Repository Owners can click **Dismiss review** on the \`${botDisplayName}\` review in this PR.`;
     footerParts.push(
       '',
       '<details>',
       '<summary>False positive or emergency hotfix? Expand override instructions</summary>',
       '',
-      `1. Repository Owners can click **Dismiss review** on the \`${botDisplayName}\` review in this PR.`,
+      dismissInstruction,
       '2. Override the required commit status check (recorded in run history):',
       '```bash',
       `review-gate override-pass --repo ${fullRepo} --pr ${prNumber} --reason "<reason>" --actor owner`,

@@ -4,7 +4,7 @@
 
 **[在线交互演示（GitHub Pages · 中文模式）](https://pandaymx.github.io/review-gate/?lang=zh)** — 纯浏览器静态沙箱，内置与本地演示完全一致的数据集（工作台首页、Code Gate 审阅收件箱、Release Gate 6 阶段发布闭环与基线漂移告警，无需后端或 API Key）。
 
-**面向 Forgejo 与 Gitea 的零运行时依赖、自托管 AI PR 审阅与生产发布门禁** — 将 **Code Gate**（三层智能复审、按轮次折叠的 PR 评论、正式锁/解锁合并、可插拔 Runner、实时 SSE 控制台）与硬隔离的 **Release Gate**（声明式生产影响警示标、只读发版预检、精确目标名二次确认、可选审批令牌及仅追加 JSONL 审计账本）整合在同一套工作台中。
+**面向 Forgejo、Gitea 与 GitLab 的零运行时依赖、自托管 AI PR/MR 审阅与生产发布门禁** — 将 **Code Gate**（三层智能复审、按轮次折叠的 PR/MR 评论、正式锁/解锁合并、可插拔 Runner、实时 SSE 控制台）与硬隔离的 **Release Gate**（声明式生产影响警示标、只读发版预检、精确目标名二次确认、可选审批令牌及仅追加 JSONL 审计账本）整合在同一套工作台中。
 
 基于 **TypeScript（可擦除语法）** 与标准 `node:*` / Web API 构建：可直接在 **Bun** 或 **Node.js 22.18+/24+** 上运行，也支持编译为内嵌全部前端静态资源的单一独立可执行文件。
 
@@ -12,7 +12,7 @@
 
 ```mermaid
 flowchart LR
-  Forgejo["Forgejo / Gitea Webhook"] -->|"HMAC SHA-256"| Gate["review-gate 服务"]
+  Forgejo["Forgejo / Gitea / GitLab Webhook"] -->|"HMAC SHA-256 / X-Gitlab-Token"| Gate["review-gate 服务"]
   Gate --> Code["Code Gate\n（三层智能 PR 审阅）"]
   Gate --> Release["Release Gate\n（生产发版体检与审批）"]
   Code --> Runner["可插拔 Runner\n（openai-compatible / command / agy / mock）"]
@@ -30,9 +30,9 @@ flowchart LR
   - `incremental`：小幅增量改动（最多 15 个提交 / 20 个文件 / 60 KB）执行增量复审，先核验历史缺陷是否修复，再审查新增行。
   - `full`：首次审阅、Rebase / 强推分支、缺失基线报告或超大改动自动回退为全量审阅。
 - **真正的合并门禁闭环**：
-  - 回写 `pending` → `success` / `failure` / `error` Commit Status 检查（受限于 140 字符长度，并附带工作台报告深链 URL）。
-  - 存在阻塞性缺陷时提交正式 `REQUEST_CHANGES`；自动跳过自提 PR 以避免 `422`；对重复推送自动去重；问题修复后自动提交 `APPROVE` 解除自身先前的阻塞锁。
-  - 提供面向仓库 Owner 的审计级 `override-pass` 人工豁免通道。
+  - 在 Forgejo/Gitea 回写 `pending` → `success` / `failure` / `error` Commit Status 检查（GitLab 自动映射为 `pending` → `success` / `failed`），受限于 140 字符并附带工作台报告深链 URL。
+  - 存在阻塞性缺陷时在 Forgejo/Gitea 提交正式 `REQUEST_CHANGES`（在 GitLab CE/EE 创建未解决的 **Resolvable Discussion** 讨论线程锁）；自动跳过自提 PR/MR 以避免 `422`；对重复推送自动去重；问题修复后自动提交 `APPROVE` 或将锁线程标记为 `resolved: true` 解锁。
+  - 提供面向仓库 Owner / Maintainer 的审计级 `override-pass` 人工豁免通道。
 - **轮次可视化 PR 评论**：
   - 同一 SHA 重跑时原地更新当前评论（`PATCH`）。
   - 推送新 SHA 时发布新的 Round `N` 报告（附 `B 1→0` 变更汇总），并将上一轮评论归档进可折叠的 `<details>` 区块。
@@ -53,8 +53,12 @@ flowchart LR
   - `command`：通用 Shell 命令适配器，提供安全的 POSIX 单引号转义占位符（`{promptFile}`、`{reportPath}`、`{repo}`、`{pr}`、`{headSha}`、`{mode}`、`{timeoutSeconds}`、`{repoDir}`、`{deltaPath}`）与 `RG_*` 环境变量。
   - `agy`：原生 Antigravity CLI 适配器，实时追踪日志轮次与 Worker 进展。
   - `mock`：确定性离线 Runner，驱动 `review-gate demo` 与自动化测试。
+- **多平台 Git 支持（Forgejo · Gitea 1.21+ · GitLab CE/EE）**：
+  - 统一使用 `GIT_PROVIDER=forgejo|gitea|gitlab` 及 `GIT_BASE_URL` / `GIT_PUBLIC_BASE_URL` / `GIT_TOKEN` / `GIT_ORG` 配置（100% 向后兼容 `FORGEJO_*`）。
+  - **Gitea 1.22+ 兼容**：当 `/compare/{baseSha}...{headSha}` 返回 `404 BaseNotExist` 时自动走线性第一父节点回溯（`/git/commits/{sha}`，上限 15 个提交）以维持增量复审；当 `/actions/runs` 或 `/actions/tasks` 返回 `404` 时优雅降级而不崩溃。
+  - **GitLab REST v4 原生接入**：支持多级子组（`group/sub/project`）、自动忽略无 `oldrev` 的 MR `update` 噪声事件（如改标题/标签）、将 `/diffs` JSON 还原为 unified diff、渲染 GitLab 兼容的 `/-/blob` 与 `/-/commit` 链接（去除 `[!CAUTION]` / `[!NOTE]`）、通过可解决讨论线程实现 CE 免费版可用的原生锁/解锁、自动轮询异步 `merge_commit_sha`，并追踪 `/pipelines` + `/jobs`。
 - **默认安全防护**：
-  - Webhook 通过 `crypto.timingSafeEqual` 强制校验 HMAC SHA-256（`x-forgejo-signature`、`x-gitea-signature`、`x-hub-signature-256`）。
+  - Webhook 通过 `crypto.timingSafeEqual` 强制校验 HMAC SHA-256（`x-forgejo-signature`、`x-gitea-signature`、`x-hub-signature-256`）或 GitLab `X-Gitlab-Token`。
   - 除非显式设置 `ALLOW_PUBLIC_DASHBOARD=true`，否则控制台 HTML、静态资源、只读 API、SSE 流、报告文件及控制端点均会对 peer IP、**每一跳** `X-Forwarded-For` 以及 `X-Real-IP` 校验回环 / RFC1918 / Tailscale（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`）内网范围。
 
 ## 10 秒快速体验（离线 Demo）
@@ -91,13 +95,14 @@ node bin/review-gate.ts demo
    bun run build:binary
    ./dist/review-gate serve --env ./.env
    ```
-3. 在 Forgejo / Gitea（仓库级或组织级）配置 **Webhook**：
-   - 目标 URL：`https://<your-host>/api/v1/webhooks/forgejo/pr`
-   - 密钥（Secret）：与 `WEBHOOK_SECRET` 保持一致
-   - 触发事件：`Pull Request`、`Pull Request Synchronized`
+3. 在 Git 平台（仓库、群组或组织级）配置 **Webhook**：
+   - Forgejo：`https://<your-host>/api/v1/webhooks/forgejo/pr`（HMAC SHA-256 `WEBHOOK_SECRET`，事件：`Pull Request`、`Pull Request Synchronized`）
+   - Gitea：`https://<your-host>/api/v1/webhooks/gitea/pr`（HMAC SHA-256 `WEBHOOK_SECRET`，事件：`Pull Request`）
+   - GitLab：`https://<your-host>/api/v1/webhooks/gitlab/mr`（`Secret token = WEBHOOK_SECRET`，通过 `X-Gitlab-Token` 验签，事件：`Merge request events`；无 `oldrev` 的改标题/标签事件自动忽略）
+   - 自动识别通用路径：`https://<your-host>/api/v1/webhooks/pr`
 4. 在目标分支启用分支保护（Branch Protection）：
-   - 必需状态检查：`Review Gate`（或你自定义的 `COMMIT_STATUS_CONTEXT`）
-   - 若启用 `AUTO_REQUEST_CHANGES=true`，同时开启“拒绝审查时阻止合并（Block on rejected reviews）”
+   - Forgejo / Gitea：设置必需状态检查 `Review Gate`（或 `COMMIT_STATUS_CONTEXT`），启用 `AUTO_REQUEST_CHANGES=true` 时同步开启“拒绝审查时阻止合并”。
+   - GitLab：开启 *Pipelines must succeed*（校验 `Review Gate` Commit Status）与 *All threads must be resolved*（GitLab CE/EE 均支持通过可解决讨论线程锁/解锁合入）。
 
 ## Runner 配置示例
 
@@ -153,7 +158,7 @@ https://pr-review.example.com {
    - 在 `productionRules[]` 中声明匹配 `repo` + `branch` / `tagPattern` 的生产规则（例如合并后自动同步边缘 CDN 的静态文档站，或基于 `v*` Tag 滚动发布的服务）。
    - 命中规则的 Open PR 会在 **Code Gate** 中自动显示红色 **`PROD · <target>`** 警示标，支持一键跳转至 **Release Gate**。
 2. 挂载可插拔只读预检探针（`checks[]`）：
-   - `forgejo-issues`：存在未关闭的 `pre-prod` / `release-blocker` Issue 时阻断（fail）；存在 `qa:verify` Issue 时告警（warn）。
+   - `git-issues`（兼容别名 `forgejo-issues`）：在 Forgejo、Gitea 与 GitLab 中检查未关闭的 `pre-prod` / `release-blocker` Issue（阻断）与 `qa:verify` Issue（告警）。
    - `sql-migrations`：静态扫描 `DROP TABLE`、`DROP COLUMN`、`TRUNCATE TABLE`、无 `DEFAULT` 的 `ADD ... NOT NULL` 以及缺少 `CONCURRENTLY` 的锁表 `CREATE INDEX`。
    - `http-artifact`：通过 HEAD/GET 检查已发布产物或清单的可达性。
    - `sonar-gate`：查询 SonarQube `/api/qualitygates/project_status`。

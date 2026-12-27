@@ -6,6 +6,8 @@ export type RequestedReviewMode = 'auto' | 'full' | 'incremental';
 
 export type RunnerType = 'openai-compatible' | 'command' | 'agy' | 'mock';
 
+export type GitProviderType = 'forgejo' | 'gitea' | 'gitlab';
+
 export type CommitStatusState = 'pending' | 'success' | 'failure' | 'error' | 'warning';
 
 export type ProgressStage =
@@ -45,6 +47,12 @@ export type ReviewGateConfig = {
   dashboardUrl: string;
   dashboardTitle: string;
   repoSuggestions: string[];
+
+  gitProvider: GitProviderType;
+  gitBaseUrl: string;
+  gitPublicBaseUrl: string;
+  gitToken: string;
+  gitOrg: string;
 
   forgejoBaseUrl: string;
   forgejoPublicBaseUrl: string;
@@ -123,7 +131,7 @@ export type DiffMeta = {
 };
 
 export type PrContext = {
-  provider: 'forgejo' | 'github';
+  provider: 'forgejo' | 'gitea' | 'gitlab' | 'github';
   repo: string;
   number: number;
   state: string;
@@ -435,6 +443,7 @@ export type DashboardSnapshot = {
     autoCommitStatus: boolean;
     commitStatusContext: string;
     reviewDraftPrs: boolean;
+    gitProvider: GitProviderType;
     forgejoOrg: string;
     forgejoPublicBaseUrl: string;
     dashboardUrl: string;
@@ -465,6 +474,7 @@ export type ReleaseCheckStatus = 'pass' | 'warn' | 'fail' | 'skipped';
 
 export type ReleaseCheckType =
   | 'forgejo-issues'
+  | 'git-issues'
   | 'sql-migrations'
   | 'http-artifact'
   | 'sonar-gate'

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ReviewGateConfig, RunnerType } from './types.ts';
+import type { GitProviderType, ReviewGateConfig, RunnerType } from './types.ts';
 
 export const DEFAULT_COMMIT_STATUS_CONTEXT = 'Review Gate';
 export const DEFAULT_COMMENT_MARKER_PREFIX = '<!-- review-gate:v1';
@@ -66,6 +66,13 @@ function normalizeRunnerType(raw: string, hasLlmKey: boolean, hasCommand: boolea
   return 'openai-compatible';
 }
 
+function normalizeGitProvider(raw: string): GitProviderType {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'gitea') return 'gitea';
+  if (lower === 'gitlab') return 'gitlab';
+  return 'forgejo';
+}
+
 function stripTrailingSlashes(url: string): string {
   return url.replace(/\/+$/, '');
 }
@@ -109,8 +116,11 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     }
   }
 
-  const forgejoBaseUrl = stripTrailingSlashes(get('FORGEJO_BASE_URL', 'http://127.0.0.1:3000'));
-  const forgejoPublicBaseUrl = stripTrailingSlashes(get('FORGEJO_PUBLIC_BASE_URL', forgejoBaseUrl));
+  const gitProvider = options.overrides?.gitProvider ?? normalizeGitProvider(get('GIT_PROVIDER', 'forgejo'));
+  const gitBaseUrl = stripTrailingSlashes(get('GIT_BASE_URL', get('FORGEJO_BASE_URL', 'http://127.0.0.1:3000')));
+  const gitPublicBaseUrl = stripTrailingSlashes(get('GIT_PUBLIC_BASE_URL', get('FORGEJO_PUBLIC_BASE_URL', gitBaseUrl)));
+  const gitToken = get('GIT_TOKEN', get('FORGEJO_TOKEN', ''));
+  const gitOrg = get('GIT_ORG', get('FORGEJO_ORG', 'acme'));
 
   const explicitPolicyPath = get('RELEASE_POLICY_FILE', '');
   const autoPolicyPath = path.join(cwd, 'release-gate.json');
@@ -141,10 +151,16 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     dashboardTitle: get('DASHBOARD_TITLE', 'Review Gate'),
     repoSuggestions: parseCsv(get('REPO_SUGGESTIONS', ''), []),
 
-    forgejoBaseUrl,
-    forgejoPublicBaseUrl,
-    forgejoToken: get('FORGEJO_TOKEN', ''),
-    forgejoOrg: get('FORGEJO_ORG', 'acme'),
+    gitProvider,
+    gitBaseUrl,
+    gitPublicBaseUrl,
+    gitToken,
+    gitOrg,
+
+    forgejoBaseUrl: gitBaseUrl,
+    forgejoPublicBaseUrl: gitPublicBaseUrl,
+    forgejoToken: gitToken,
+    forgejoOrg: gitOrg,
     webhookSecret: get('WEBHOOK_SECRET', ''),
 
     commitStatusContext: get('COMMIT_STATUS_CONTEXT', DEFAULT_COMMIT_STATUS_CONTEXT),
@@ -183,6 +199,30 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
 
   if (options.overrides) {
     Object.assign(cfg, options.overrides);
+    if (options.overrides.gitBaseUrl !== undefined && options.overrides.forgejoBaseUrl === undefined) {
+      cfg.forgejoBaseUrl = stripTrailingSlashes(options.overrides.gitBaseUrl);
+    } else if (options.overrides.forgejoBaseUrl !== undefined && options.overrides.gitBaseUrl === undefined) {
+      cfg.gitBaseUrl = stripTrailingSlashes(options.overrides.forgejoBaseUrl);
+    }
+    if (options.overrides.gitPublicBaseUrl !== undefined && options.overrides.forgejoPublicBaseUrl === undefined) {
+      cfg.forgejoPublicBaseUrl = stripTrailingSlashes(options.overrides.gitPublicBaseUrl);
+    } else if (options.overrides.forgejoPublicBaseUrl !== undefined && options.overrides.gitPublicBaseUrl === undefined) {
+      cfg.gitPublicBaseUrl = stripTrailingSlashes(options.overrides.forgejoPublicBaseUrl);
+    }
+    if (options.overrides.gitToken !== undefined && options.overrides.forgejoToken === undefined) {
+      cfg.forgejoToken = options.overrides.gitToken;
+    } else if (options.overrides.forgejoToken !== undefined && options.overrides.gitToken === undefined) {
+      cfg.gitToken = options.overrides.forgejoToken;
+    }
+    if (options.overrides.gitOrg !== undefined && options.overrides.forgejoOrg === undefined) {
+      cfg.forgejoOrg = options.overrides.gitOrg;
+    } else if (options.overrides.forgejoOrg !== undefined && options.overrides.gitOrg === undefined) {
+      cfg.gitOrg = options.overrides.forgejoOrg;
+    }
+    cfg.gitBaseUrl = stripTrailingSlashes(cfg.gitBaseUrl);
+    cfg.gitPublicBaseUrl = stripTrailingSlashes(cfg.gitPublicBaseUrl);
+    cfg.forgejoBaseUrl = stripTrailingSlashes(cfg.forgejoBaseUrl);
+    cfg.forgejoPublicBaseUrl = stripTrailingSlashes(cfg.forgejoPublicBaseUrl);
     cfg.reportsDir = options.overrides.reportsDir ?? path.join(cfg.dataDir, 'reports');
     cfg.logsDir = options.overrides.logsDir ?? path.join(cfg.dataDir, 'logs');
     cfg.deltasDir = options.overrides.deltasDir ?? path.join(cfg.dataDir, 'deltas');

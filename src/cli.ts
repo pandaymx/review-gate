@@ -6,15 +6,16 @@ import { getDemoReleasePolicy, seedDemoWorkspace } from './demo.ts';
 import {
   fetchCompareDelta,
   fetchPrContext,
-  forgejoApi,
+  getPrMeta,
+  getRepoShortName,
   listOpenPrs,
   normalizeRepo,
   notifyAlertWebhook,
   postCommitStatus,
   postIdempotentComment,
   postPullReview,
-  splitRepo,
 } from './forgejo.ts';
+import type { GitProviderType } from './types.ts';
 import { loadReleasePolicy, readReleaseAudit, runReleasePreflight } from './release.ts';
 import { createReviewGateServer } from './server.ts';
 import { appendRunHistory, readState } from './store.ts';
@@ -48,7 +49,7 @@ function parseArgs(argv: string[]): { cmd: string; flags: ParsedFlags } {
 }
 
 function usage(): void {
-  process.stderr.write(`review-gate v${VERSION} — Self-hosted AI PR merge gate for Forgejo & Gitea
+  process.stderr.write(`review-gate v${VERSION} — Self-hosted AI PR/MR merge gate for Forgejo, Gitea & GitLab
 
 Usage: review-gate <command> [options]
 
@@ -56,10 +57,10 @@ Commands:
   serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
   demo           [--port <n>] [--host <h>] [--data-dir <dir>]
   list-open      [--org <org>] [--repos r1,r2]
-  fetch          --repo <owner/repo|repo|url> [--pr <num>] [--provider forgejo|github] [--max-diff-bytes 120000] [--out <file>]
+  fetch          --repo <owner/repo|repo|url> [--pr <num>] [--provider forgejo|gitea|gitlab|github] [--max-diff-bytes 120000] [--out <file>]
   fetch-delta    --repo <owner/repo|repo|url> --base <sha> --head <sha> [--max-diff-bytes 80000] [--no-diff] [--out <file>]
   plan-strategy  --repo <owner/repo|repo|url> --pr <num> [--base <prevSha>] [--head <headSha>] [--mode auto|incremental|full]
-  post-comment   --repo <owner/repo|repo|url> --pr <num> --body-file <md> [--head-sha <sha>] [--verdict APPROVE|COMMENT|REQUEST_CHANGES] [--submit-review] [--provider forgejo|github] [--dry-run]
+  post-comment   --repo <owner/repo|repo|url> --pr <num> --body-file <md> [--head-sha <sha>] [--verdict APPROVE|COMMENT|REQUEST_CHANGES] [--submit-review] [--provider forgejo|gitea|gitlab|github] [--dry-run]
   preview-visual --repo <owner/repo|repo|url> --pr <num> --body-file <md> [--head-sha <sha>] [--verdict <v>] [--out <file>]
   post-review    --repo <owner/repo|repo|url> --pr <num> --review-json <json> [--dry-run]
   post-status    --repo <owner/repo|repo|url> --sha <sha> --state <pending|success|failure|error|warning> [--description <s>] [--context <c>] [--target-url <u>] [--dry-run]
@@ -144,7 +145,10 @@ export async function runCli(argv: string[]): Promise<void> {
       if (!repoInput) throw new Error('--repo is required');
       const maxDiffBytes = strFlag(flags, 'max-diff-bytes') ? Number.parseInt(strFlag(flags, 'max-diff-bytes'), 10) : 120000;
       const providerRaw = strFlag(flags, 'provider');
-      const provider = providerRaw === 'github' || providerRaw === 'forgejo' ? providerRaw : null;
+      const provider: GitProviderType | 'github' | null =
+        providerRaw === 'github' || providerRaw === 'forgejo' || providerRaw === 'gitea' || providerRaw === 'gitlab'
+          ? providerRaw
+          : null;
       const data = await fetchPrContext(cfg, {
         repoInput,
         prNumber: strFlag(flags, 'pr') ? Number(strFlag(flags, 'pr')) : null,
@@ -190,16 +194,12 @@ export async function runCli(argv: string[]): Promise<void> {
       const repoInput = strFlag(flags, 'repo');
       const prRaw = strFlag(flags, 'pr');
       if (!repoInput || !prRaw) throw new Error('--repo and --pr are required');
-      const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+      const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
       const prNum = Number(prRaw);
-      const { owner, repo } = splitRepo(norm.fullRepo);
-      const prMeta = await forgejoApi<{ head?: { sha?: string }; changed_files?: number }>(
-        cfg,
-        `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNum}`,
-      );
+      const prMeta = await getPrMeta(cfg, norm.fullRepo, prNum);
       const state = readState(cfg.statePath);
       const storedPrev = state.reviews[`${norm.fullRepo}#${prNum}`] || null;
-      const headSha = strFlag(flags, 'head') || String(prMeta.head?.sha || '');
+      const headSha = strFlag(flags, 'head') || prMeta.headSha;
       const baseOverride = strFlag(flags, 'base');
       const prevReview = baseOverride
         ? {
@@ -225,7 +225,7 @@ export async function runCli(argv: string[]): Promise<void> {
         prevReview,
         prevReportExists,
         compareInfo,
-        prChangedFilesCount: Number(prMeta.changed_files || 0),
+        prChangedFilesCount: prMeta.changedFilesCount,
         headSha,
         requestedMode,
         botLogins: cfg.botLogins,
@@ -251,7 +251,10 @@ export async function runCli(argv: string[]): Promise<void> {
       if (!repoInput || !prRaw || !bodyFile) throw new Error('--repo, --pr, and --body-file are required');
       const body = fs.readFileSync(bodyFile, 'utf8');
       const providerRaw = strFlag(flags, 'provider');
-      const provider = providerRaw === 'github' || providerRaw === 'forgejo' ? providerRaw : null;
+      const provider: GitProviderType | 'github' | null =
+        providerRaw === 'github' || providerRaw === 'forgejo' || providerRaw === 'gitea' || providerRaw === 'gitlab'
+          ? providerRaw
+          : null;
       const res = await postIdempotentComment(cfg, {
         repoInput,
         prNumber: Number(prRaw),
@@ -345,23 +348,20 @@ export async function runCli(argv: string[]): Promise<void> {
       const reason = strFlag(flags, 'reason').trim();
       if (!repoInput || !prRaw || !reason) throw new Error('--repo, --pr, and --reason are required');
       const actor = strFlag(flags, 'actor') || 'owner';
-      const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+      const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
       const prNum = Number(prRaw);
-      const { owner, repo } = splitRepo(norm.fullRepo);
-      const pr = await forgejoApi<{ head?: { sha?: string }; title?: string; html_url?: string }>(
-        cfg,
-        `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNum}`,
-      );
-      const headSha = String(pr.head?.sha || '');
-      if (!headSha) throw new Error('PR head.sha missing');
-      const overrideRunId = `override-${Date.now()}-${repo}-pr${prNum}`;
+      const repoShort = getRepoShortName(norm.fullRepo);
+      const prMeta = await getPrMeta(cfg, norm.fullRepo, prNum);
+      const headSha = prMeta.headSha;
+      if (!headSha) throw new Error('PR/MR head SHA missing');
+      const overrideRunId = `override-${Date.now()}-${repoShort}-pr${prNum}`;
       const res = await postCommitStatus(cfg, {
         repoInput: norm.fullRepo,
         sha: headSha,
         state: 'success',
         description: `[override by ${actor}] ${reason}`.slice(0, 140),
         context: cfg.commitStatusContext,
-        targetUrl: buildReviewTargetUrl(cfg.dashboardUrl, { runId: overrideRunId, fallbackUrl: String(pr.html_url || '') }),
+        targetUrl: buildReviewTargetUrl(cfg.dashboardUrl, { runId: overrideRunId, fallbackUrl: prMeta.htmlUrl }),
         dryRun: Boolean(flags['dry-run']),
       });
       if (!flags['dry-run']) {
@@ -369,9 +369,9 @@ export async function runCli(argv: string[]): Promise<void> {
           run_id: overrideRunId,
           repo: norm.fullRepo,
           pr: prNum,
-          title: String(pr.title || ''),
+          title: prMeta.title,
           head_sha: headSha,
-          html_url: String(pr.html_url || ''),
+          html_url: prMeta.htmlUrl,
           action: 'override_pass',
           source: 'cli',
           actor,

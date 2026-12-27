@@ -5,6 +5,7 @@ import {
   isAllowedInternalIp,
   isInternalRequest,
   isSafeReportFilename,
+  verifyGitLabWebhookToken,
   verifyHmacSignature,
 } from '../src/security.ts';
 
@@ -84,6 +85,14 @@ test('verifyHmacSignature validates Forgejo/Gitea/GitHub sha256 signatures', () 
   assert.equal(verifyHmacSignature(secret, body, { 'x-forgejo-signature': 'deadbeef' }), false);
   assert.equal(verifyHmacSignature(secret, body, { 'x-forgejo-signature': '0'.repeat(64) }), false);
   assert.equal(verifyHmacSignature('', body, { 'x-forgejo-signature': sig }), false);
+});
+
+test('verifyGitLabWebhookToken validates x-gitlab-token in constant time', () => {
+  assert.equal(verifyGitLabWebhookToken('gl-secret-xyz', { 'x-gitlab-token': 'gl-secret-xyz' }), true);
+  assert.equal(verifyGitLabWebhookToken('gl-secret-xyz', { 'x-gitlab-token': 'gl-secret-xy0' }), false);
+  assert.equal(verifyGitLabWebhookToken('gl-secret-xyz', { 'x-gitlab-token': 'short' }), false);
+  assert.equal(verifyGitLabWebhookToken('gl-secret-xyz', {}), false);
+  assert.equal(verifyGitLabWebhookToken('', { 'x-gitlab-token': 'gl-secret-xyz' }), false);
 });
 
 test('isSafeReportFilename blocks traversal and non-markdown files', () => {

@@ -14,60 +14,84 @@ import { decideFormalReviewAction, normalizeForgejoReviewEvent } from './strateg
 import type {
   CommitStatusState,
   CompareDelta,
+  GitProviderType,
   OpenPrItem,
   PrContext,
   ReviewGateConfig,
   ReviewMode,
   SeverityCounts,
 } from './types.ts';
+import { HttpStatusError, getRepoShortName, splitRepo } from './providers/common.ts';
+import {
+  fetchGitLabCompareDelta,
+  fetchGitLabPrContext,
+  getGitLabBotLogin,
+  getGitLabMrMeta,
+  listGitLabOpenPrs,
+  postGitLabCommitStatus,
+  postGitLabIdempotentComment,
+} from './providers/gitlab.ts';
+import type { NormalizedPrMeta } from './providers/gitlab.ts';
+
+export { HttpStatusError, getRepoShortName, splitRepo };
+export type { NormalizedPrMeta };
 
 const VALID_COMMIT_STATES = new Set<CommitStatusState>(['pending', 'success', 'failure', 'error', 'warning']);
 const botLoginCache = new Map<string, string>();
 
-export class HttpStatusError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = 'HttpStatusError';
-    this.status = status;
-  }
-}
-
 export type NormalizedRepo = {
-  provider: 'forgejo' | 'github';
+  provider: GitProviderType | 'github';
   fullRepo: string;
   prFromUrl: number | null;
 };
 
-export function normalizeRepo(repoInput: string, defaultOrg = 'acme'): NormalizedRepo {
+export function normalizeRepo(
+  repoInput: string,
+  defaultOrg = 'acme',
+  providerHint?: GitProviderType | 'github',
+): NormalizedRepo {
   const raw = String(repoInput || '').trim();
   if (!raw) throw new Error('Repository identifier is required');
 
-  const urlMatch = raw.match(/^https?:\/\/([^/]+)\/([^/]+)\/([^/]+?)(?:\/(?:pulls|pull)\/(\d+))?(?:\.git)?\/?$/i);
-  if (urlMatch) {
-    const host = urlMatch[1].toLowerCase();
-    const owner = urlMatch[2];
-    const repo = urlMatch[3];
-    const prFromUrl = urlMatch[4] ? Number.parseInt(urlMatch[4], 10) : null;
-    const provider: 'forgejo' | 'github' = host.includes('github.com') ? 'github' : 'forgejo';
-    return { provider, fullRepo: `${owner}/${repo}`, prFromUrl };
+  const glUrlMatch = raw.match(/^https?:\/\/([^/]+)\/(.+?)(?:\/-\/merge_requests\/(\d+))(?:\.git)?\/?$/i);
+  if (glUrlMatch) {
+    return {
+      provider: 'gitlab',
+      fullRepo: glUrlMatch[2].replace(/\/+$/, ''),
+      prFromUrl: glUrlMatch[3] ? Number.parseInt(glUrlMatch[3], 10) : null,
+    };
+  }
+
+  const prUrlMatch = raw.match(/^https?:\/\/([^/]+)\/(.+?)\/(?:pulls|pull)\/(\d+)(?:\.git)?\/?$/i);
+  if (prUrlMatch) {
+    const host = prUrlMatch[1].toLowerCase();
+    const provider: GitProviderType | 'github' = host.includes('github.com')
+      ? 'github'
+      : (providerHint || 'forgejo');
+    return {
+      provider,
+      fullRepo: prUrlMatch[2].replace(/\/+$/, ''),
+      prFromUrl: prUrlMatch[3] ? Number.parseInt(prUrlMatch[3], 10) : null,
+    };
+  }
+
+  const repoUrlMatch = raw.match(/^https?:\/\/([^/]+)\/(.+?)(?:\.git)?\/?$/i);
+  if (repoUrlMatch) {
+    const host = repoUrlMatch[1].toLowerCase();
+    const fullRepo = repoUrlMatch[2].replace(/\/+$/, '');
+    const provider: GitProviderType | 'github' = host.includes('github.com')
+      ? 'github'
+      : (providerHint || 'forgejo');
+    return { provider, fullRepo, prFromUrl: null };
   }
 
   const cleaned = raw.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
   if (cleaned.includes('/')) {
     const parts = cleaned.split('/').filter(Boolean);
-    if (parts.length !== 2) throw new Error(`Invalid repository format: ${raw}`);
-    return { provider: 'forgejo', fullRepo: `${parts[0]}/${parts[1]}`, prFromUrl: null };
+    if (parts.length < 2) throw new Error(`Invalid repository format: ${raw}`);
+    return { provider: providerHint || 'forgejo', fullRepo: parts.join('/'), prFromUrl: null };
   }
-  return { provider: 'forgejo', fullRepo: `${defaultOrg}/${cleaned}`, prFromUrl: null };
-}
-
-export function splitRepo(fullRepo: string): { owner: string; repo: string } {
-  const parts = String(fullRepo || '').split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new Error(`Expected owner/repo, got: ${fullRepo}`);
-  }
-  return { owner: parts[0], repo: parts[1] };
+  return { provider: providerHint || 'forgejo', fullRepo: `${defaultOrg}/${cleaned}`, prFromUrl: null };
 }
 
 export async function forgejoApi<T = unknown>(
@@ -85,12 +109,14 @@ export async function forgejoApi<T = unknown>(
     timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  if (!cfg.forgejoToken) {
-    throw new Error('FORGEJO_TOKEN is not configured');
+  const token = cfg.gitToken || cfg.forgejoToken;
+  if (!token) {
+    throw new Error('FORGEJO_TOKEN (or GIT_TOKEN) is not configured');
   }
-  const url = `${cfg.forgejoBaseUrl}${apiPath.startsWith('/') ? apiPath : `/${apiPath}`}`;
+  const baseUrl = (cfg.gitBaseUrl || cfg.forgejoBaseUrl).replace(/\/+$/, '');
+  const url = `${baseUrl}${apiPath.startsWith('/') ? apiPath : `/${apiPath}`}`;
   const headers: Record<string, string> = {
-    Authorization: `token ${cfg.forgejoToken}`,
+    Authorization: `token ${token}`,
     Accept: accept,
   };
   let payload: string | undefined;
@@ -117,10 +143,52 @@ export async function forgejoApi<T = unknown>(
   return text as T;
 }
 
+export async function getPrMeta(
+  cfg: ReviewGateConfig,
+  repoInput: string,
+  prNumber: number,
+  provider?: GitProviderType | null,
+): Promise<NormalizedPrMeta> {
+  const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, provider || cfg.gitProvider);
+  const resolved = provider || (norm.provider === 'gitlab' ? 'gitlab' : cfg.gitProvider);
+  if (resolved === 'gitlab') {
+    return getGitLabMrMeta(cfg, norm.fullRepo, prNumber);
+  }
+  const { owner, repo } = splitRepo(norm.fullRepo);
+  const pr = await forgejoApi<{
+    head?: { sha?: string; ref?: string };
+    base?: { ref?: string };
+    title?: string;
+    html_url?: string;
+    user?: { login?: string };
+    changed_files?: number;
+    draft?: boolean;
+    state?: string;
+    merged?: boolean;
+    merge_commit_sha?: string;
+  }>(cfg, `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`);
+  return {
+    headSha: String(pr.head?.sha || ''),
+    headRef: String(pr.head?.ref || ''),
+    baseRef: String(pr.base?.ref || ''),
+    title: String(pr.title || ''),
+    htmlUrl: String(pr.html_url || ''),
+    author: String(pr.user?.login || ''),
+    changedFilesCount: Number(pr.changed_files || 0),
+    draft: Boolean(pr.draft),
+    state: String(pr.state || ''),
+    merged: Boolean(pr.merged),
+    mergeCommitSha: String(pr.merge_commit_sha || ''),
+  };
+}
+
 export async function listOpenPrs(
   cfg: ReviewGateConfig,
-  { org = cfg.forgejoOrg, reposFilter = null }: { org?: string; reposFilter?: string[] | null } = {},
+  { org = cfg.gitOrg || cfg.forgejoOrg, reposFilter = null }: { org?: string; reposFilter?: string[] | null } = {},
 ): Promise<OpenPrItem[]> {
+  if (cfg.gitProvider === 'gitlab') {
+    return listGitLabOpenPrs(cfg, { org, reposFilter });
+  }
   const state = readState(cfg.statePath);
   const repoSet = reposFilter && reposFilter.length > 0
     ? new Set(reposFilter.map((r) => (r.includes('/') ? r : `${org}/${r}`)))
@@ -203,11 +271,11 @@ export async function fetchPrContext(
   }: {
     repoInput: string;
     prNumber?: number | null;
-    provider?: 'forgejo' | 'github' | null;
+    provider?: GitProviderType | 'github' | null;
     maxDiffBytes?: number;
   },
 ): Promise<PrContext> {
-  const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+  const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
   const resolvedProvider = provider || norm.provider;
   const resolvedPr = prNumber || norm.prFromUrl;
   if (!resolvedPr || !Number.isFinite(Number(resolvedPr))) {
@@ -215,8 +283,11 @@ export async function fetchPrContext(
   }
   const num = Number(resolvedPr);
   const fullRepo = norm.fullRepo;
+  if (resolvedProvider === 'gitlab') {
+    return fetchGitLabPrContext(cfg, { fullRepo, prNumber: num, maxDiffBytes });
+  }
   const { owner, repo } = splitRepo(fullRepo);
-  const localPath = cfg.localProjectsRoot ? path.join(cfg.localProjectsRoot, repo) : '';
+  const localPath = cfg.localProjectsRoot ? path.join(cfg.localProjectsRoot, getRepoShortName(fullRepo)) : '';
   const localExists = Boolean(localPath && fs.existsSync(localPath));
 
   if (resolvedProvider === 'github') {
@@ -309,7 +380,7 @@ export async function fetchPrContext(
   const prUser = (pr.user || {}) as { login?: string };
 
   return {
-    provider: 'forgejo',
+    provider: resolvedProvider === 'gitea' ? 'gitea' : 'forgejo',
     repo: fullRepo,
     number: Number(pr.number),
     state: String(pr.state || ''),
@@ -396,25 +467,84 @@ export async function fetchCompareDelta(
   if (!cleanBase || !cleanHead) {
     return { ok: false, error: 'baseSha and headSha are required', baseSha: cleanBase, headSha: cleanHead };
   }
-  const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+  const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
   const fullRepo = norm.fullRepo;
+  if (norm.provider === 'gitlab') {
+    return fetchGitLabCompareDelta(cfg, { fullRepo, baseSha: cleanBase, headSha: cleanHead, includeDiff, maxDiffBytes });
+  }
   const { owner, repo } = splitRepo(fullRepo);
   const basePath = `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
   try {
-    type CompareResponse = {
-      total_commits?: number;
-      commits?: Array<{
-        sha?: string;
-        author?: { login?: string };
-        commit?: { message?: string; author?: { name?: string; date?: string }; committer?: { date?: string } };
-      }>;
+    type RawCommit = {
+      sha?: string;
+      author?: { login?: string };
+      commit?: { message?: string; author?: { name?: string; date?: string }; committer?: { date?: string } };
+      parents?: Array<{ sha?: string }>;
       files?: Array<{ filename?: string; status?: string }>;
     };
-    const cmp = await forgejoApi<CompareResponse>(
-      cfg,
-      `${basePath}/compare/${encodeURIComponent(cleanBase)}...${encodeURIComponent(cleanHead)}`,
-    );
+    type CompareResponse = {
+      total_commits?: number;
+      commits?: RawCommit[];
+      files?: Array<{ filename?: string; status?: string }>;
+    };
+
+    let cmp: CompareResponse;
+    try {
+      cmp = await forgejoApi<CompareResponse>(
+        cfg,
+        `${basePath}/compare/${encodeURIComponent(cleanBase)}...${encodeURIComponent(cleanHead)}`,
+      );
+    } catch (cmpErr) {
+      if (!(cmpErr instanceof HttpStatusError && cmpErr.status === 404)) {
+        throw cmpErr;
+      }
+      // Gitea 1.22 returns 404 BaseNotExist for raw commit SHAs on /compare/{base}...{head}.
+      // Fall back to walking linear first-parent ancestry via /git/commits/{sha} (max 15 commits).
+      const walked: RawCommit[] = [];
+      const fileMap = new Map<string, string>();
+      const baseLower = cleanBase.toLowerCase();
+      let cursor = cleanHead;
+      let reachedBase = false;
+      for (let step = 0; step < 15 && cursor; step += 1) {
+        const curLower = cursor.toLowerCase();
+        if (curLower === baseLower || (baseLower.length >= 7 && curLower.startsWith(baseLower))) {
+          reachedBase = true;
+          break;
+        }
+        const commitObj = await forgejoApi<RawCommit>(
+          cfg,
+          `${basePath}/git/commits/${encodeURIComponent(cursor)}`,
+        );
+        walked.push(commitObj);
+        for (const f of commitObj.files || []) {
+          if (f?.filename && !fileMap.has(f.filename)) {
+            fileMap.set(f.filename, String(f.status || 'modified'));
+          }
+        }
+        const parents = Array.isArray(commitObj.parents) ? commitObj.parents : [];
+        if (parents.length !== 1 || !parents[0]?.sha) {
+          break;
+        }
+        const parentSha = String(parents[0].sha);
+        const parentLower = parentSha.toLowerCase();
+        if (parentLower === baseLower || (baseLower.length >= 7 && parentLower.startsWith(baseLower))) {
+          reachedBase = true;
+          break;
+        }
+        cursor = parentSha;
+      }
+      if (!reachedBase || walked.length === 0) {
+        throw cmpErr;
+      }
+      walked.reverse();
+      cmp = {
+        total_commits: walked.length,
+        commits: walked,
+        files: [...fileMap.entries()].map(([filename, status]) => ({ filename, status })),
+      };
+    }
+
     const rawCommits = Array.isArray(cmp?.commits) ? cmp.commits : [];
     const sortedCommits = [...rawCommits].sort((a, b) => {
       const ta = Date.parse(a?.commit?.committer?.date || a?.commit?.author?.date || '') || 0;
@@ -523,8 +653,19 @@ export async function postCommitStatus(
   if (!VALID_COMMIT_STATES.has(cleanState)) {
     throw new Error(`Invalid commit status state: ${state}`);
   }
-  const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+  const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
   const fullRepo = norm.fullRepo;
+  if (norm.provider === 'gitlab') {
+    return postGitLabCommitStatus(cfg, {
+      fullRepo,
+      sha: cleanSha,
+      state: cleanState,
+      description,
+      context,
+      targetUrl,
+      dryRun,
+    });
+  }
   const { owner, repo } = splitRepo(fullRepo);
   const payload = {
     state: cleanState,
@@ -551,8 +692,13 @@ export async function postCommitStatus(
 }
 
 export async function getAuthenticatedBotLogin(cfg: ReviewGateConfig): Promise<string> {
-  const tokenHash = crypto.createHash('sha256').update(cfg.forgejoToken).digest('hex').slice(0, 16);
-  const cacheKey = `${cfg.forgejoBaseUrl}|${tokenHash}`;
+  if (cfg.gitProvider === 'gitlab') {
+    return getGitLabBotLogin(cfg);
+  }
+  const token = cfg.gitToken || cfg.forgejoToken;
+  const baseUrl = (cfg.gitBaseUrl || cfg.forgejoBaseUrl).replace(/\/+$/, '');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex').slice(0, 16);
+  const cacheKey = `${baseUrl}|${tokenHash}`;
   const cached = botLoginCache.get(cacheKey);
   if (cached) return cached;
   const user = await forgejoApi<{ login?: string }>(cfg, '/api/v1/user');
@@ -587,7 +733,7 @@ export async function postIdempotentComment(
     verdict?: string;
     submitReview?: boolean;
     prAuthor?: string;
-    provider?: 'forgejo' | 'github' | null;
+    provider?: GitProviderType | 'github' | null;
     durationMs?: number;
     visual?: boolean;
     reviewMode?: ReviewMode;
@@ -597,21 +743,39 @@ export async function postIdempotentComment(
     dryRun?: boolean;
   },
 ): Promise<Record<string, unknown>> {
-  const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+  const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
   const resolvedProvider = provider || norm.provider;
   const num = Number(prNumber || norm.prFromUrl);
   const fullRepo = norm.fullRepo;
+  if (resolvedProvider === 'gitlab') {
+    return postGitLabIdempotentComment(cfg, {
+      fullRepo,
+      prNumber: num,
+      body,
+      headSha,
+      verdict,
+      submitReview,
+      prAuthor,
+      durationMs,
+      visual,
+      reviewMode,
+      prevSha,
+      roundMode,
+      prevCounts,
+      dryRun,
+    });
+  }
   const botDisplayName = cfg.botLogins[0] || 'review-gate';
 
   const renderForRound = (roundNum: number): string => {
-    const rendered = resolvedProvider === 'forgejo' && visual
+    const rendered = (resolvedProvider === 'forgejo' || resolvedProvider === 'gitea') && visual
       ? formatVisualPrComment({
           fullRepo,
           prNumber: num,
           headSha,
           verdict,
           body,
-          publicBaseUrl: cfg.forgejoPublicBaseUrl,
+          publicBaseUrl: cfg.gitPublicBaseUrl || cfg.forgejoPublicBaseUrl,
           durationMs,
           autoCommitStatus: cfg.autoCommitStatus,
           autoRequestChanges: cfg.autoRequestChanges,
@@ -621,6 +785,7 @@ export async function postIdempotentComment(
           prevSha,
           round: roundNum,
           prevCounts,
+          provider: resolvedProvider,
         })
       : body;
     return buildMarkedComment(fullRepo, num, headSha, rendered, {
@@ -715,6 +880,7 @@ export async function postIdempotentComment(
           newCommentId: commentRes?.id ?? null,
           newCommentUrl: commentRes?.html_url || '',
           markerPrefix: cfg.commentMarkerPrefix,
+          provider: resolvedProvider,
         });
         await forgejoApi(cfg, `${base}/issues/comments/${placement.archiveComment.id}`, {
           method: 'PATCH',
@@ -810,7 +976,7 @@ export async function postIdempotentComment(
   }
 
   return {
-    provider: 'forgejo',
+    provider: resolvedProvider === 'gitea' ? 'gitea' : 'forgejo',
     action,
     repo: fullRepo,
     pr: num,
