@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "productionRules": [
+    {
+      "id": "legal-edge-prod",
+      "name": "Legal Static Docs (Edge CDN)",
+      "repo": "acme/legal-docs",
+      "branch": "main",
+      "target": "edge-static-cdn",
+      "effect": "Merging into main automatically rsyncs static HTML to the public edge CDN.",
+      "actionType": "merge_pr",
+      "mergeMethod": "squash",
+      "requireConfirmPhrase": true,
+      "checks": [
+        {
+          "id": "manifest-health",
+          "name": "Static Site Manifest Check",
+          "type": "http-artifact",
+          "required": true,
+          "urls": ["https://legal.example.com/manifest.json"]
+        },
+        {
+          "id": "blocking-issues",
+          "name": "Release-Blocking Issues",
+          "type": "forgejo-issues",
+          "required": true,
+          "blockerLabels": ["pre-prod", "release-blocker"],
+          "warnLabels": ["qa:verify"]
+        }
+      ]
+    },
+    {
+      "id": "api-prod-cluster",
+      "name": "API Gateway Production Rollout",
+      "repo": "acme/api-gateway",
+      "tagPattern": "v*",
+      "branch": "main",
+      "target": "prod-api-cluster",
+      "effect": "Dispatches rolling container deployment to production cluster nodes.",
+      "actionType": "workflow_dispatch",
+      "workflowId": "deploy-prod.yml",
+      "requireConfirmPhrase": true,
+      "checks": [
+        {
+          "id": "blocking-issues",
+          "name": "Open pre-prod & qa:verify Issues",
+          "type": "forgejo-issues",
+          "required": true,
+          "blockerLabels": ["pre-prod", "release-blocker"],
+          "warnLabels": ["qa:verify"]
+        },
+        {
+          "id": "sql-ddl",
+          "name": "SQL Migration DDL Risk Scan",
+          "type": "sql-migrations",
+          "required": true,
+          "dir": "migrations"
+        },
+        {
+          "id": "sonar-gate",
+          "name": "SonarQube Quality Gate",
+          "type": "sonar-gate",
+          "required": true,
+          "baseUrl": "https://sonar.example.com",
+          "projectKey": "acme-api-gateway",
+          "tokenEnv": "SONAR_TOKEN"
+        },
+        {
+          "id": "custom-smoke",
+          "name": "Custom Preflight Hook",
+          "type": "command",
+          "required": false,
+          "command": "echo '{\"status\":\"pass\",\"summary\":\"Custom probe hook passed\"}'"
+        }
+      ]
+    }
+  ]
+}

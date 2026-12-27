@@ -36,6 +36,11 @@ export type ReviewGateConfig = {
   historyPath: string;
   allowPublicDashboard: boolean;
 
+  releasePolicyPath: string;
+  releasePreflightsPath: string;
+  releaseAuditPath: string;
+  releaseApprovalToken: string;
+
   dashboardUrl: string;
   dashboardTitle: string;
   repoSuggestions: string[];
@@ -383,6 +388,7 @@ export type OpenPrItem = {
   html_url: string;
   updated_at: string;
   already_reviewed: boolean;
+  production_impact?: ProductionImpactBadge | null;
 };
 
 export type RepoStatItem = {
@@ -449,4 +455,135 @@ export type DashboardSnapshot = {
   }>;
   stats: DashboardStats;
   history: RunHistoryRecord[];
+  releaseGate?: ReleaseGateSnapshot;
+};
+
+export type ReleaseDecision = 'GO' | 'CONDITIONAL_GO' | 'NO_GO';
+
+export type ReleaseCheckStatus = 'pass' | 'warn' | 'fail' | 'skipped';
+
+export type ReleaseCheckType =
+  | 'forgejo-issues'
+  | 'sql-migrations'
+  | 'http-artifact'
+  | 'sonar-gate'
+  | 'command';
+
+export type ReleaseActionType = 'merge_pr' | 'workflow_dispatch' | 'manual_ack';
+
+export type ReleaseCheckConfig = {
+  id: string;
+  name: string;
+  type: ReleaseCheckType;
+  required?: boolean;
+  blockerLabels?: string[];
+  warnLabels?: string[];
+  dir?: string;
+  urls?: string[];
+  method?: 'HEAD' | 'GET';
+  timeoutMs?: number;
+  baseUrl?: string;
+  projectKey?: string;
+  tokenEnv?: string;
+  command?: string;
+};
+
+export type ProductionRule = {
+  id: string;
+  name: string;
+  repo: string;
+  branch?: string;
+  tagPattern?: string;
+  target: string;
+  effect: string;
+  actionType?: ReleaseActionType;
+  workflowId?: string;
+  mergeMethod?: 'squash' | 'merge' | 'rebase';
+  requireConfirmPhrase?: boolean;
+  checks?: ReleaseCheckConfig[];
+};
+
+export type ReleaseGatePolicyFile = {
+  version?: number;
+  productionRules: ProductionRule[];
+};
+
+export type ReleaseCheckResult = {
+  id: string;
+  name: string;
+  type: ReleaseCheckType;
+  status: ReleaseCheckStatus;
+  blocking: boolean;
+  summary: string;
+  details?: string[];
+  durationMs: number;
+};
+
+export type ReleasePreflightReport = {
+  preflightId: string;
+  ruleId: string;
+  ruleName: string;
+  repo: string;
+  ref: string;
+  prNumber?: number | null;
+  headSha?: string;
+  target: string;
+  effect: string;
+  decision: ReleaseDecision;
+  blockers: number;
+  warnings: number;
+  checks: ReleaseCheckResult[];
+  evaluatedAt: string;
+  evaluatedBy: string;
+};
+
+export type ReleaseApprovalAction = 'approve_and_execute' | 'approve_ack' | 'reject';
+
+export type ReleaseExecutionStatus = 'executed' | 'recorded' | 'dry_run' | 'rejected' | 'failed';
+
+export type ReleaseApprovalRecord = {
+  approvalId: string;
+  preflightId?: string;
+  ruleId: string;
+  repo: string;
+  prNumber?: number | null;
+  ref?: string;
+  headSha?: string;
+  target: string;
+  effect: string;
+  action: ReleaseApprovalAction;
+  decisionAtApproval: ReleaseDecision;
+  overrideNoGo?: boolean;
+  actor: string;
+  reason: string;
+  dryRun: boolean;
+  executionStatus: ReleaseExecutionStatus;
+  executionDetail: string;
+  recordedAt: string;
+};
+
+export type ProductionImpactBadge = {
+  ruleId: string;
+  ruleName: string;
+  target: string;
+  effect: string;
+  actionType: ReleaseActionType;
+};
+
+export type ReleaseGateSummary = {
+  rulesCount: number;
+  go: number;
+  conditionalGo: number;
+  noGo: number;
+  totalApprovals: number;
+};
+
+export type ReleaseGateSnapshot = {
+  enabled: boolean;
+  policyPath: string;
+  approvalTokenRequired: boolean;
+  rules: ProductionRule[];
+  latestPreflights: Record<string, ReleasePreflightReport>;
+  recentApprovals: ReleaseApprovalRecord[];
+  summary: ReleaseGateSummary;
 };

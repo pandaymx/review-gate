@@ -112,6 +112,14 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
   const forgejoBaseUrl = stripTrailingSlashes(get('FORGEJO_BASE_URL', 'http://127.0.0.1:3000'));
   const forgejoPublicBaseUrl = stripTrailingSlashes(get('FORGEJO_PUBLIC_BASE_URL', forgejoBaseUrl));
 
+  const explicitPolicyPath = get('RELEASE_POLICY_FILE', '');
+  const autoPolicyPath = path.join(cwd, 'release-gate.json');
+  const releasePolicyPath = options.overrides?.releasePolicyPath !== undefined
+    ? options.overrides.releasePolicyPath
+    : explicitPolicyPath
+      ? path.resolve(cwd, explicitPolicyPath)
+      : (fs.existsSync(autoPolicyPath) ? autoPolicyPath : '');
+
   const cfg: ReviewGateConfig = {
     port: parseIntOr(get('PORT', '48097'), 48097),
     host: get('HOST', '0.0.0.0'),
@@ -122,6 +130,11 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     statePath: path.join(dataDir, 'reviewed_state.json'),
     historyPath: path.join(dataDir, 'run_history.jsonl'),
     allowPublicDashboard: parseBool(get('ALLOW_PUBLIC_DASHBOARD', 'false'), false),
+
+    releasePolicyPath,
+    releasePreflightsPath: path.join(dataDir, 'release_preflights.json'),
+    releaseAuditPath: path.join(dataDir, 'release_audit.jsonl'),
+    releaseApprovalToken: get('RELEASE_APPROVAL_TOKEN', ''),
 
     dashboardUrl: stripTrailingSlashes(get('DASHBOARD_URL', '')),
     dashboardTitle: get('DASHBOARD_TITLE', 'Review Gate'),
@@ -174,6 +187,8 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     cfg.deltasDir = options.overrides.deltasDir ?? path.join(cfg.dataDir, 'deltas');
     cfg.statePath = options.overrides.statePath ?? path.join(cfg.dataDir, 'reviewed_state.json');
     cfg.historyPath = options.overrides.historyPath ?? path.join(cfg.dataDir, 'run_history.jsonl');
+    cfg.releasePreflightsPath = options.overrides.releasePreflightsPath ?? path.join(cfg.dataDir, 'release_preflights.json');
+    cfg.releaseAuditPath = options.overrides.releaseAuditPath ?? path.join(cfg.dataDir, 'release_audit.jsonl');
   }
 
   return cfg;
