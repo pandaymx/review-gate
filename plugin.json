@@ -1,0 +1,15 @@
+{
+  "name": "review-gate",
+  "displayName": "Review Gate — AI PR/MR Reviewer & Release Preflight",
+  "version": "0.5.0",
+  "description": "Strict read-only AI PR/MR reviewer agent (pr_reviewer) and review-gate CLI skill for Forgejo, Gitea, and GitLab. Tested and verified with Google Antigravity (agy) only; other agents and CLIs are untested.",
+  "author": {
+    "name": "review-gate contributors"
+  },
+  "suggestedPrompts": [
+    "Review acme/api-gateway#42 with full impact analysis and concrete verification steps",
+    "Run an incremental delta re-review on the latest commits in acme/api-gateway#42",
+    "List all open PRs/MRs across the organization and prioritize them by risk",
+    "Run a read-only release preflight check for production rule api-prod-cluster"
+  ]
+}

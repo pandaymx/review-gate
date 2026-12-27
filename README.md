@@ -112,7 +112,8 @@ Open `http://127.0.0.1:48097` and click **Dry-Run** on `acme/api-gateway#42` to 
 
 ## Runner Configuration Examples
 
-### OpenAI / DeepSeek / Ollama / Gemini (OpenAI-compatible API)
+### OpenAI / DeepSeek / Ollama / Gemini (OpenAI-compatible API — Untested / Experimental)
+> Unit-tested against a local mock server only; live external LLM providers have not been tested end-to-end.
 ```env
 RUNNER_TYPE=openai-compatible
 LLM_BASE_URL=https://api.openai.com/v1
@@ -125,14 +126,16 @@ LLM_MODEL=gpt-4o-mini
 # LLM_MODEL=qwen2.5-coder:14b
 ```
 
-### Generic CLI Adapter (`codex` / `gemini` / custom script)
+### Generic CLI Adapter (`codex` / `gemini` / custom script — Untested / Experimental)
+> Unit-tested with shell stubs only; `codex` and `gemini` CLIs have not been tested end-to-end.
 ```env
 RUNNER_TYPE=command
 RUNNER_COMMAND=codex exec --full-auto -o {reportPath} "$(cat {promptFile})"
 # RUNNER_COMMAND=gemini -p "$(cat {promptFile})" > {reportPath}
 ```
 
-### Antigravity CLI
+### Antigravity CLI (`agy` — Verified)
+> End-to-end verified runner using the bundled [`agents/pr_reviewer.md`](./agents/pr_reviewer.md) agent template.
 ```env
 RUNNER_TYPE=agy
 AGY_BIN=/usr/local/bin/agy
@@ -140,6 +143,41 @@ AGY_AGENT=pr_reviewer
 AGY_MODEL=
 AGY_EFFORT=high
 ```
+
+## AI Agent & Skill Integration
+
+> [!NOTE]
+> **Testing Status Disclosure**: Only **Google Antigravity** (`agy` CLI + `pr_reviewer` agent) has been tested end-to-end with `review-gate`. Other agents, CLIs (`codex`, `gemini`), live `openai-compatible` providers, and running `skills/review-gate/SKILL.md` in non-Antigravity hosts have **not** been tested in real environments (covered by mock unit tests only).
+
+### Three Review Depth Modes
+
+| Mode | Runner | Best For | Key Capabilities |
+| :--- | :--- | :--- | :--- |
+| **1. Stateless Single-Turn LLM** *(untested live)* | `openai-compatible` | Fastest setup without local checkouts | Uses [`prompts/default-review.md`](./prompts/default-review.md) + API key for single-pass diff review |
+| **2. Deep Codebase Agent** *(`agy` verified; `command` untested)* | `agy` / `command` | Production-grade deep reviews | Combines `LOCAL_PROJECTS_ROOT` + [`agents/pr_reviewer.md`](./agents/pr_reviewer.md) to trace callers, schemas & conventions; `agy` streams live multi-channel subagent telemetry |
+| **3. Interactive CLI Skill** *(Antigravity verified)* | Any `SKILL.md`-capable agent | Developer pre-review & release checks | Load [`skills/review-gate/SKILL.md`](./skills/review-gate/SKILL.md) to invoke `review-gate` CLI commands directly from chat |
+
+### Bundled Agent, Skill & Plugin Assets
+
+- [`plugin.json`](./plugin.json) — Antigravity plugin manifest bundling the agent, skill, and starter prompts.
+- [`agents/pr_reviewer.md`](./agents/pr_reviewer.md) — Strict read-only `pr_reviewer` agent (Mode 1 orchestrator + Mode 2 parallel slice subagent, 5 non-negotiable redlines, `[Testable]` / `[Hard-to-Test]` verification rules, and `<!-- REVIEW_SUMMARY ... -->` protocol).
+- [`skills/review-gate/SKILL.md`](./skills/review-gate/SKILL.md) — Interactive `review-gate` CLI skill covering `list-open`, `fetch`, `fetch-delta`, `plan-strategy`, `preview-visual`, `post-comment`, `post-review`, `post-status`, `override-pass`, `release-check`, and `release-audit`.
+
+Install into **Google Antigravity** as a local plugin:
+
+```bash
+mkdir -p ~/.gemini/config/plugins/review-gate
+cp -r plugin.json agents skills ~/.gemini/config/plugins/review-gate/
+```
+
+### Live Telemetry in Mission Control (`agy` Runner)
+
+When running with `RUNNER_TYPE=agy`, [`src/runners/agy.ts`](./src/runners/agy.ts) parses the runner log in real time and streams progress to **Live Monitor** over SSE:
+- Language server initialization and context loading state
+- Inference turn counter (`llmTurns`)
+- Parallel subagent channel tracking (`parallel_subagents`, active/completed/total workers)
+- Incremental report file byte growth (`reportBytes`)
+- Hard timeout protection (`SIGTERM` → grace period → `SIGKILL`)
 
 ## Reverse Proxy Example (Caddy — LAN / Tailscale Only)
 

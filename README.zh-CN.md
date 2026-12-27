@@ -114,7 +114,8 @@ node bin/review-gate.ts demo
 
 ## Runner 配置示例
 
-### OpenAI / DeepSeek / Ollama / Gemini（OpenAI 兼容接口）
+### OpenAI / DeepSeek / Ollama / Gemini（OpenAI 兼容接口 — 未做真实端到端测试 / 实验性）
+> 仅通过本地 Mock 服务完成单元测试，尚未针对外部真实 LLM 服务进行端到端验证。
 ```env
 RUNNER_TYPE=openai-compatible
 LLM_BASE_URL=https://api.openai.com/v1
@@ -127,14 +128,16 @@ LLM_MODEL=gpt-4o-mini
 # LLM_MODEL=qwen2.5-coder:14b
 ```
 
-### 通用 CLI 适配器（`codex` / `gemini` / 自定义脚本）
+### 通用 CLI 适配器（`codex` / `gemini` / 自定义脚本 — 未做真实端到端测试 / 实验性）
+> 仅通过 Shell 桩命令完成单元测试，尚未在真实环境中测试 `codex` 与 `gemini` CLI。
 ```env
 RUNNER_TYPE=command
 RUNNER_COMMAND=codex exec --full-auto -o {reportPath} "$(cat {promptFile})"
 # RUNNER_COMMAND=gemini -p "$(cat {promptFile})" > {reportPath}
 ```
 
-### Antigravity CLI
+### Antigravity CLI（`agy` — 已实测验证）
+> 已配合仓库内置的 [`agents/pr_reviewer.md`](./agents/pr_reviewer.md) 模板完成端到端实测。
 ```env
 RUNNER_TYPE=agy
 AGY_BIN=/usr/local/bin/agy
@@ -142,6 +145,41 @@ AGY_AGENT=pr_reviewer
 AGY_MODEL=
 AGY_EFFORT=high
 ```
+
+## AI Agent 与 Skill 集成
+
+> [!NOTE]
+> **实测状态说明**：目前**仅在 Google Antigravity**（`agy` CLI + `pr_reviewer` Agent）上完成端到端实测验证。其他 Agent 与 CLI（`codex`、`gemini` CLI、外部真实 `openai-compatible` 模型服务，以及在非 Antigravity 宿主中加载 `skills/review-gate/SKILL.md`）**尚未进行真实环境测试**，仅包含 Mock 单元测试覆盖。
+
+### 三种 AI 审阅深度模式
+
+| 模式 | Runner | 适用场景 | 核心能力 |
+| :--- | :--- | :--- | :--- |
+| **1. 无状态单轮 LLM**（*真实 API 未测*） | `openai-compatible` | 最快接入、无本地代码库 | 仅需 [`prompts/default-review.md`](./prompts/default-review.md) + API Key，单次分析 PR/MR Diff |
+| **2. 深度代码库 Agent**（*`agy` 已实测；`command` 未测*） | `agy` / `command` | 生产级深度审阅 | 结合 `LOCAL_PROJECTS_ROOT` + [`agents/pr_reviewer.md`](./agents/pr_reviewer.md) 跨文件追踪调用链、迁移与规范；`agy` 可实时上报多通道子 Agent 并发状态 |
+| **3. 对话式 Skill 协同**（*Antigravity 已实测*） | 支持 `SKILL.md` 的 Agent | 开发者手动预审 / 发版体检 | 加载 [`skills/review-gate/SKILL.md`](./skills/review-gate/SKILL.md) 后，在聊天中直接调 `review-gate` CLI 执行分析与预检 |
+
+### 仓库内置资产
+
+- [`plugin.json`](./plugin.json) — Antigravity 插件清单（打包 Agent、Skill 与常用提示词）。
+- [`agents/pr_reviewer.md`](./agents/pr_reviewer.md) — 严格只读的 `pr_reviewer` Agent 模板（主编排模式 + 子 Agent 切片模式、5 条不可放行红线、`[Testable]` / `[Hard-to-Test]` 验证手法要求与 `<!-- REVIEW_SUMMARY ... -->` 协议）。
+- [`skills/review-gate/SKILL.md`](./skills/review-gate/SKILL.md) — 通用 `review-gate` CLI Skill（覆盖 `list-open`、`fetch`、`fetch-delta`、`plan-strategy`、`preview-visual`、`post-comment`、`post-review`、`post-status`、`override-pass`、`release-check`、`release-audit`）。
+
+安装到 **Google Antigravity** 本地插件目录：
+
+```bash
+mkdir -p ~/.gemini/config/plugins/review-gate
+cp -r plugin.json agents skills ~/.gemini/config/plugins/review-gate/
+```
+
+### Live Monitor 实时遥测（`agy` Runner）
+
+使用 `RUNNER_TYPE=agy` 时，[`src/runners/agy.ts`](./src/runners/agy.ts) 会实时解析运行日志并通过 SSE 推送至控制台 **Live Monitor**：
+- Language Server 启动与上下文加载状态
+- 推理轮次计数（`llmTurns`）
+- 并行子 Agent 通道追踪（`parallel_subagents`，活跃 / 完成 / 总数）
+- 审阅报告文件字节增长（`reportBytes`）
+- 硬超时保护（`SIGTERM` → 宽限期 → `SIGKILL`）
 
 ## 反向代理示例（Caddy — 仅限局域网 / Tailscale）
 
