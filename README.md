@@ -1,6 +1,6 @@
 # review-gate
 
-**Zero-runtime-dependency, self-hosted AI PR merge gate for Forgejo & Gitea** — featuring a 3-tier smart re-review engine, round-based collapsible PR comments, formal Merge Gate locking/auto-unlocking, pluggable runners (OpenAI-compatible API, generic CLI, Antigravity CLI, offline mock), and a live SSE Mission Control dashboard.
+**Zero-runtime-dependency, self-hosted AI PR review & production release gate for Forgejo & Gitea** — combining a **Code Gate** (3-tier smart re-review, round-based collapsible PR comments, formal lock/unlock, pluggable runners, live SSE dashboard) with a hard-isolated **Release Gate** (declarative production-impact badges, read-only preflight checks, exact target-phrase approval guard, optional approval token, and append-only JSONL audit ledger).
 
 Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs: runs directly on **Bun** or **Node.js 22.18+/24+**, and compiles into a single self-contained binary with embedded UI assets.
 
@@ -9,13 +9,14 @@ Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs
 ```mermaid
 flowchart LR
   Forgejo["Forgejo / Gitea Webhook"] -->|"HMAC SHA-256"| Gate["review-gate Server"]
-  Gate --> Strategy["3-Tier Strategy\n(carry_forward / incremental / full)"]
-  Strategy -->|"0 tokens"| Status["Commit Status + History"]
-  Strategy --> Runner["Pluggable Runner\n(openai-compatible / command / agy / mock)"]
-  Runner --> Report["Markdown Report\n(REVIEW_SUMMARY)"]
-  Report --> Comment["Round-Based Visual Comment\n+ Formal Review Lock/Unlock"]
-  Report --> Status
-  Gate -->|"SSE /api/v1/stream"| UI["Mission Control Dashboard\n(LAN / Tailscale Guarded)"]
+  Gate --> Code["Code Gate\n(3-Tier Smart PR Review)"]
+  Gate --> Release["Release Gate\n(Production Pre-flight & Approval)"]
+  Code --> Runner["Pluggable Runner\n(openai-compatible / command / agy / mock)"]
+  Code --> Comment["Round-Based Visual Comment\n+ Commit Status Lock/Unlock"]
+  Release --> Probes["Read-Only Probes\n(issues / sql-ddl / http / sonar / command)"]
+  Probes --> Decision["GO / CONDITIONAL_GO / NO_GO"]
+  Decision -->|"Exact Target Confirm + Audit"| Action["Merge PR / Dispatch Workflow"]
+  Gate -->|"SSE /api/v1/stream"| UI["Dual-Pane Console\n(LAN / Tailscale Guarded)"]
 ```
 
 ## Key Features
@@ -129,6 +130,26 @@ https://pr-review.example.com {
 }
 ```
 
+## Production Release Gate (Hard-Isolated)
+
+Keep high-frequency PR reviews and high-risk production approvals inside **one self-hosted console** with strict execution guardrails:
+
+1. Copy `release-gate.example.json` to `release-gate.json` (or set `RELEASE_POLICY_FILE`):
+   - Define `productionRules[]` matching `repo` + `branch` / `tagPattern` (e.g., static docs synced to edge CDN on merge, or service `v*` rolling deploys).
+   - Open PRs matching a rule automatically receive a red **`PROD · <target>`** badge in **Code Gate** with a one-click jump to **Release Gate**.
+2. Attach pluggable read-only pre-flight checks (`checks[]`):
+   - `forgejo-issues`: fails on open `pre-prod` / `release-blocker` issues, warns on `qa:verify`.
+   - `sql-migrations`: static scanner for `DROP TABLE`, `DROP COLUMN`, `TRUNCATE TABLE`, `ADD ... NOT NULL` without `DEFAULT`, and locking `CREATE INDEX` without `CONCURRENTLY`.
+   - `http-artifact`: HEAD/GET check for published artifacts/manifests.
+   - `sonar-gate`: queries SonarQube `/api/qualitygates/project_status`.
+   - `command`: executes any custom read-only script returning JSON `{ status, summary, details }`.
+3. Human-in-the-loop approval guardrails:
+   - Aggregates probes into `GO`, `CONDITIONAL_GO`, or `NO_GO`.
+   - Requires typing the **exact target name** (`confirmTarget === rule.target`), an actor, and a reason before executing `merge_pr` or `workflow_dispatch`.
+   - Optional `RELEASE_APPROVAL_TOKEN` verified via `crypto.timingSafeEqual`.
+   - `NO_GO` decisions are blocked with HTTP `409` unless explicitly overridden with a reason (`>= 10` chars).
+   - Every approve, reject, dry-run, or override is appended to `data/release_audit.jsonl`.
+
 ## CLI Reference
 
 ```text
@@ -144,6 +165,8 @@ review-gate post-review    --repo <owner/repo|url> --pr <num> --review-json <jso
 review-gate post-status    --repo <owner/repo|url> --sha <sha> --state <pending|success|failure|error|warning>
 review-gate override-pass  --repo <owner/repo|url> --pr <num> --reason "<reason>" [--actor owner]
 review-gate notify         --repo <owner/repo|url> --pr <num> --verdict <v> --severity <INFO|WARNING|CRITICAL>
+review-gate release-check  --rule <id> [--policy <file>] [--pr <num>] [--ref <ref>] [--out <file>]
+review-gate release-audit  [--limit 20]
 ```
 
 ## Docker
@@ -167,3 +190,13 @@ bun run build:binary
 ## License
 
 Licensed under **`MITNC-1.0`** (`LicenseRef-MITNC-1.0`). See [LICENSE](./LICENSE).
+
+---
+
+### 中文速览
+
+`review-gate` 是面向 **Forgejo / Gitea** 的零运行时依赖自托管研发交付门禁工作台，在同一套单二进制与实时 SSE 控制台内整合：
+
+- **Code Gate（AI PR 审阅）**：三层智能复审（`carry_forward` / `incremental` / `full`）、轮次折叠评论、正式锁/解锁合并与多 Runner 插拔（OpenAI 兼容接口 / 通用 CLI / Antigravity CLI / 离线 Mock）。
+- **Release Gate（生产发布门禁与审批，硬隔离）**：通过 `release-gate.json` 声明生产规则并自动给命中的 PR 打上 **`PROD · <target>`** 警示标；内置只读预检探针（阻断/验收 Issue、`sql-migrations` 破坏性 DDL 扫描、HTTP 产物探活、SonarQube 质量门禁、自定义 `command` 钩子）；执行合并或部署前强制校验目标名称二次确认、可选 `RELEASE_APPROVAL_TOKEN` 与 `NO_GO` 显式豁免，全部操作写入不可变 `release_audit.jsonl`。
+- **10 秒离线体验**：运行 `bun run demo`（或 `node bin/review-gate.ts demo`）即可体验双分区工作台。
