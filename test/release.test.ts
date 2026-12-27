@@ -9,8 +9,11 @@ import {
   aggregateReleaseDecision,
   annotateOpenPrsWithProductionImpact,
   approveAndExecuteRelease,
+  evaluatePostDeployCheck,
+  matchForgejoPipeline,
   matchProductionRule,
   readReleaseAudit,
+  readReleaseRuns,
   runReleaseCheck,
   saveReleasePreflight,
   scanSqlMigrationsForRisks,
@@ -262,6 +265,82 @@ test('approveAndExecuteRelease enforces confirmTarget, approval token, and NO_GO
     assert.equal(audit.length, 2);
     assert.equal(audit[0].executionStatus, 'rejected');
     assert.equal(audit[1].overrideNoGo, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('matchForgejoPipeline matches runs/tasks by commitSha, sorts jobs ascending, and classifies states', () => {
+  const sha = 'abcdef1234567890abcdef1234567890abcdef12';
+  const wait = matchForgejoPipeline({ workflow_runs: [] }, { workflow_runs: [] }, { commitSha: sha });
+  assert.equal(wait.pipelineState, 'waiting');
+
+  const ok = matchForgejoPipeline(
+    { workflow_runs: [{ id: 10, index_in_repo: 5, workflow_id: 'deploy.yml', commit_sha: sha, status: 'success', duration: 9_000_000_000 }] },
+    {
+      workflow_runs: [
+        { id: 102, name: 'rsync-edge', workflow_id: 'deploy.yml', run_number: 5, head_sha: sha, status: 'success' },
+        { id: 101, name: 'validate', workflow_id: 'deploy.yml', run_number: 5, head_sha: sha, status: 'success' },
+      ],
+    },
+    { commitSha: sha, deployWorkflows: ['deploy.yml'] },
+  );
+  assert.equal(ok.pipelineState, 'success');
+  assert.deepEqual(ok.jobs.map((j) => j.id), [101, 102]);
+  assert.equal(ok.workflowRun?.durationMs, 9000);
+
+  const fail = matchForgejoPipeline(
+    { workflow_runs: [{ id: 11, index_in_repo: 6, workflow_id: 'deploy.yml', commit_sha: sha, status: 'success' }] },
+    { workflow_runs: [{ id: 111, name: 'rsync-edge', workflow_id: 'deploy.yml', run_number: 6, head_sha: sha, status: 'failure' }] },
+    { commitSha: sha, deployWorkflows: ['deploy.yml'] },
+  );
+  assert.equal(fail.pipelineState, 'failed');
+});
+
+test('evaluatePostDeployCheck detects matching fields and flags baseline drift', async () => {
+  const ok = await evaluatePostDeployCheck(
+    { id: 'h1', name: 'Health', url: 'https://api.example.com/healthz', expectJsonField: 'status' },
+    async () => ({ status: 200, body: JSON.stringify({ status: 'ok' }), durationMs: 10 }),
+  );
+  assert.equal(ok.status, 'pass');
+
+  const drift = await evaluatePostDeployCheck(
+    {
+      id: 'm1',
+      name: 'Manifest Drift',
+      url: 'https://legal.example.com/manifest.json',
+      expectJsonField: 'published_at',
+      compareWithUrl: 'https://legal-staging.example.com/manifest.json',
+    },
+    async (spec) => ({
+      status: 200,
+      body: JSON.stringify({ published_at: spec.url.includes('staging') ? '2026-12-27' : '2026-12-03' }),
+      durationMs: 15,
+    }),
+  );
+  assert.equal(drift.status, 'fail');
+  assert.match(drift.summary, /drifted/);
+});
+
+test('approveAndExecuteRelease supports approve_ack without PR number and persists 6-stage run', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-ack-'));
+  const cfg = loadConfig({ overrides: { dataDir: tmpDir } });
+  const policy: ReleaseGatePolicyFile = { productionRules: SAMPLE_RULES };
+  try {
+    const rec = await approveAndExecuteRelease(cfg, policy, {
+      ruleId: 'legal-edge',
+      prNumber: null,
+      action: 'approve_ack',
+      actor: 'owner',
+      reason: 'Manual tag release acknowledgment',
+      confirmTarget: 'edge-static-cdn',
+      dryRun: false,
+    });
+    assert.equal(rec.executionStatus, 'recorded');
+    const runs = readReleaseRuns(cfg.releaseRunsPath);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].closedStatus, 'recorded');
+    assert.equal(runs[0].stages.length, 6);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

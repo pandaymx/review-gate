@@ -134,6 +134,7 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     releasePolicyPath,
     releasePreflightsPath: path.join(dataDir, 'release_preflights.json'),
     releaseAuditPath: path.join(dataDir, 'release_audit.jsonl'),
+    releaseRunsPath: path.join(dataDir, 'release_runs.json'),
     releaseApprovalToken: get('RELEASE_APPROVAL_TOKEN', ''),
 
     dashboardUrl: stripTrailingSlashes(get('DASHBOARD_URL', '')),
@@ -189,6 +190,7 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     cfg.historyPath = options.overrides.historyPath ?? path.join(cfg.dataDir, 'run_history.jsonl');
     cfg.releasePreflightsPath = options.overrides.releasePreflightsPath ?? path.join(cfg.dataDir, 'release_preflights.json');
     cfg.releaseAuditPath = options.overrides.releaseAuditPath ?? path.join(cfg.dataDir, 'release_audit.jsonl');
+    cfg.releaseRunsPath = options.overrides.releaseRunsPath ?? path.join(cfg.dataDir, 'release_runs.json');
   }
 
   return cfg;

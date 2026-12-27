@@ -59,12 +59,18 @@ test('server enforces internal IP guard, HMAC webhook auth, SSE stream, and mock
     assert.equal(dashJson.stats.totalRuns, 5);
 
     // 2. Public forwarded headers rejected with 403 across static & read-only routes
-    for (const p of ['/', '/healthz', '/api/v1/dashboard', '/api/v1/reviews/recent', '/api/v1/open-prs', '/api/v1/stream', '/api/v1/reports/test.md', '/api/v1/release/overview']) {
+    for (const p of ['/', '/healthz', '/api/v1/dashboard', '/api/v1/reviews/recent', '/api/v1/open-prs', '/api/v1/stream', '/api/v1/reports/test.md', '/api/v1/release/overview', '/api/v1/release/runs']) {
       const blocked = await fetch(`${baseUrl}${p}`, {
         headers: { 'X-Forwarded-For': '203.0.113.9' },
       });
       assert.equal(blocked.status, 403, `expected 403 for ${p} with public X-Forwarded-For`);
     }
+    const blockedSync = await fetch(`${baseUrl}/api/v1/release/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' },
+      body: JSON.stringify({ approvalId: 'demo-rel-001' }),
+    });
+    assert.equal(blockedSync.status, 403);
     const blockedApprove = await fetch(`${baseUrl}/api/v1/release/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' },
@@ -192,9 +198,25 @@ test('server enforces internal IP guard, HMAC webhook auth, SSE stream, and mock
 
     const ovResp = await fetch(`${baseUrl}/api/v1/release/overview`);
     assert.equal(ovResp.status, 200);
-    const ovJson = await ovResp.json() as { summary: { rulesCount: number; totalApprovals: number } };
+    const ovJson = await ovResp.json() as { summary: { rulesCount: number; totalApprovals: number; verified: number; verifyWarn: number } };
     assert.equal(ovJson.summary.rulesCount, 2);
     assert.equal(ovJson.summary.totalApprovals, 3);
+    assert.equal(ovJson.summary.verified, 1);
+    assert.equal(ovJson.summary.verifyWarn, 1);
+
+    const runsResp = await fetch(`${baseUrl}/api/v1/release/runs`);
+    assert.equal(runsResp.status, 200);
+    const runsJson = await runsResp.json() as { runs: Array<{ approvalId: string }> };
+    assert.ok(runsJson.runs.some((r) => r.approvalId === 'demo-rel-003'));
+
+    const syncResp = await fetch(`${baseUrl}/api/v1/release/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approvalId: 'demo-rel-003' }),
+    });
+    assert.equal(syncResp.status, 200);
+    const syncJson = await syncResp.json() as { closedStatus: string };
+    assert.equal(syncJson.closedStatus, 'verify_warn');
   } finally {
     await handle.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

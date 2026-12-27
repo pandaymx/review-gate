@@ -20,8 +20,12 @@ import {
   annotateOpenPrsWithProductionImpact,
   approveAndExecuteRelease,
   buildReleaseGateSnapshot,
+  getActivePreflights,
   loadReleasePolicy,
+  readReleaseRuns,
   runReleasePreflight,
+  startReleaseRunTracker,
+  syncReleaseRunByApprovalId,
 } from './release.ts';
 import { createReviewRunner } from './runners/index.ts';
 import { isInternalRequest, isSafeReportFilename, verifyHmacSignature } from './security.ts';
@@ -47,6 +51,7 @@ import type {
   ProgressUpdate,
   ReleaseApprovalAction,
   ReleaseGatePolicyFile,
+  ReleaseRunRecord,
   ReviewGateConfig,
   ReviewRunner,
   ReviewTask,
@@ -970,6 +975,54 @@ export function createReviewGateServer(
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/v1/release/runs') {
+      if (!requireInternalAccess(req, res, 'release/runs')) return;
+      sendJson(res, 200, {
+        runs: readReleaseRuns(cfg.releaseRunsPath),
+        activePreflights: getActivePreflights(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/v1/release/sync') {
+      if (!requireInternalAccess(req, res, 'release/sync')) return;
+      let bodyBuf: Buffer;
+      try {
+        bodyBuf = await readRawBody(req, 64 * 1024);
+      } catch (err) {
+        sendJson(res, 413, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(bodyBuf.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: 'invalid json body' });
+        return;
+      }
+      const approvalId = String(payload.approvalId || '').trim();
+      if (!approvalId) {
+        sendJson(res, 400, { error: 'approvalId is required' });
+        return;
+      }
+      const emitRunUpdate = (run: ReleaseRunRecord) => {
+        broadcastSse('release_run', run);
+        broadcastSse('snapshot', buildDashboardSnapshot());
+      };
+      try {
+        const updated = await syncReleaseRunByApprovalId(cfg, releasePolicy, approvalId, {
+          demoMode,
+          onRunUpdate: emitRunUpdate,
+        });
+        broadcastSse('snapshot', buildDashboardSnapshot());
+        sendJson(res, 200, updated);
+      } catch (err) {
+        const status = err instanceof ReleaseGateError ? err.status : 502;
+        sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/v1/release/preflight') {
       if (!requireInternalAccess(req, res, 'release/preflight')) return;
       let bodyBuf: Buffer;
@@ -1002,7 +1055,12 @@ export function createReviewGateServer(
             headSha: typeof payload.headSha === 'string' ? payload.headSha : '',
             evaluatedBy: typeof payload.evaluatedBy === 'string' ? payload.evaluatedBy : 'dashboard',
           },
-          { demoMode },
+          {
+            demoMode,
+            onProgress: (pfProg) => {
+              broadcastSse('release_preflight', pfProg);
+            },
+          },
         );
         broadcastSse('snapshot', buildDashboardSnapshot());
         sendJson(res, 200, report);
@@ -1037,6 +1095,10 @@ export function createReviewGateServer(
         sendJson(res, 400, { error: 'ruleId is required' });
         return;
       }
+      const emitRunUpdate = (run: ReleaseRunRecord) => {
+        broadcastSse('release_run', run);
+        broadcastSse('snapshot', buildDashboardSnapshot());
+      };
       try {
         const record = await approveAndExecuteRelease(
           cfg,
@@ -1054,10 +1116,14 @@ export function createReviewGateServer(
             overrideNoGo: payload.overrideNoGo === true,
             dryRun: payload.dryRun === true,
           },
-          { demoMode },
+          { demoMode, onRunUpdate: emitRunUpdate },
         );
+        if (!demoMode && record.executionStatus === 'executed') {
+          startReleaseRunTracker(cfg, releasePolicy, record.approvalId, { demoMode, onRunUpdate: emitRunUpdate });
+        }
         broadcastSse('snapshot', buildDashboardSnapshot());
-        sendJson(res, 200, record);
+        const run = readReleaseRuns(cfg.releaseRunsPath).find((r) => r.approvalId === record.approvalId) || null;
+        sendJson(res, 200, { ...record, run });
       } catch (err) {
         const status = err instanceof ReleaseGateError ? err.status : 502;
         sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });

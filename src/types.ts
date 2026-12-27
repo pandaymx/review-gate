@@ -39,6 +39,7 @@ export type ReviewGateConfig = {
   releasePolicyPath: string;
   releasePreflightsPath: string;
   releaseAuditPath: string;
+  releaseRunsPath: string;
   releaseApprovalToken: string;
 
   dashboardUrl: string;
@@ -488,10 +489,22 @@ export type ReleaseCheckConfig = {
   command?: string;
 };
 
+export type PostDeployCheckSpec = {
+  id: string;
+  name: string;
+  url: string;
+  connectHost?: string;
+  expectJsonField?: string;
+  compareWithUrl?: string;
+  compareConnectHost?: string;
+  timeoutMs?: number;
+};
+
 export type ProductionRule = {
   id: string;
   name: string;
   repo: string;
+  sourceBranch?: string;
   branch?: string;
   tagPattern?: string;
   target: string;
@@ -501,6 +514,8 @@ export type ProductionRule = {
   mergeMethod?: 'squash' | 'merge' | 'rebase';
   requireConfirmPhrase?: boolean;
   checks?: ReleaseCheckConfig[];
+  deployWorkflows?: string[];
+  postDeployChecks?: PostDeployCheckSpec[];
 };
 
 export type ReleaseGatePolicyFile = {
@@ -541,6 +556,118 @@ export type ReleaseApprovalAction = 'approve_and_execute' | 'approve_ack' | 'rej
 
 export type ReleaseExecutionStatus = 'executed' | 'recorded' | 'dry_run' | 'rejected' | 'failed';
 
+export type ReleaseStageKey = 'preflight' | 'approval' | 'merge' | 'pipeline' | 'verify' | 'closed';
+
+export type ReleaseStageStatus = 'pending' | 'running' | 'pass' | 'warn' | 'fail' | 'skipped';
+
+export type ReleaseClosedStatus =
+  | 'running'
+  | 'verified'
+  | 'verify_warn'
+  | 'deploy_failed'
+  | 'merge_failed'
+  | 'recorded'
+  | 'dry_run'
+  | 'rejected';
+
+export type ReleasePipelineJob = {
+  id: number;
+  name: string;
+  workflowId: string;
+  runNumber: number;
+  status: string;
+  url: string;
+  startedAt: string;
+  updatedAt: string;
+  durationMs: number;
+};
+
+export type ReleaseVerifyResult = {
+  id: string;
+  name: string;
+  url: string;
+  status: 'pass' | 'warn' | 'fail';
+  httpStatus: number | null;
+  summary: string;
+  durationMs: number;
+};
+
+export type ReleaseRunEvent = {
+  ts: string;
+  stage: ReleaseStageKey;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+};
+
+export type ReleaseStageState = {
+  key: ReleaseStageKey;
+  label: string;
+  status: ReleaseStageStatus;
+  summary: string;
+  startedAt?: string;
+  finishedAt?: string;
+};
+
+export type ReleaseWorkflowRunInfo = {
+  id: number;
+  runNumber: number;
+  workflowId: string;
+  status: string;
+  htmlUrl: string;
+  startedAt: string;
+  stoppedAt: string;
+  durationMs: number;
+};
+
+export type ReleaseRunRecord = {
+  runId: string;
+  approvalId: string;
+  preflightId?: string;
+  ruleId: string;
+  ruleName: string;
+  repo: string;
+  prNumber?: number | null;
+  ref: string;
+  headSha: string;
+  mergeCommitSha: string;
+  target: string;
+  action: ReleaseApprovalAction;
+  actor: string;
+  reason: string;
+  dryRun: boolean;
+  decisionAtApproval: ReleaseDecision;
+  overrideNoGo?: boolean;
+  closedStatus: ReleaseClosedStatus;
+  currentStage: ReleaseStageKey;
+  stages: ReleaseStageState[];
+  workflowRun: ReleaseWorkflowRunInfo | null;
+  jobs: ReleasePipelineJob[];
+  verifyResults: ReleaseVerifyResult[];
+  events: ReleaseRunEvent[];
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string;
+};
+
+export type LivePreflightStep = {
+  id: string;
+  name: string;
+  status: ReleaseStageStatus;
+  summary: string;
+  durationMs: number;
+};
+
+export type LivePreflightProgress = {
+  ruleId: string;
+  ruleName: string;
+  startedAt: string;
+  updatedAt: string;
+  totalProbes: number;
+  completedProbes: number;
+  currentProbe: string;
+  steps: LivePreflightStep[];
+};
+
 export type ReleaseApprovalRecord = {
   approvalId: string;
   preflightId?: string;
@@ -549,6 +676,7 @@ export type ReleaseApprovalRecord = {
   prNumber?: number | null;
   ref?: string;
   headSha?: string;
+  mergeCommitSha?: string;
   target: string;
   effect: string;
   action: ReleaseApprovalAction;
@@ -560,6 +688,8 @@ export type ReleaseApprovalRecord = {
   executionStatus: ReleaseExecutionStatus;
   executionDetail: string;
   recordedAt: string;
+  closedStatus?: ReleaseClosedStatus;
+  workflowRunUrl?: string;
 };
 
 export type ProductionImpactBadge = {
@@ -576,6 +706,10 @@ export type ReleaseGateSummary = {
   conditionalGo: number;
   noGo: number;
   totalApprovals: number;
+  activeRuns: number;
+  verified: number;
+  verifyWarn: number;
+  deployFailed: number;
 };
 
 export type ReleaseGateSnapshot = {
@@ -585,5 +719,7 @@ export type ReleaseGateSnapshot = {
   rules: ProductionRule[];
   latestPreflights: Record<string, ReleasePreflightReport>;
   recentApprovals: ReleaseApprovalRecord[];
+  runs: ReleaseRunRecord[];
+  activePreflights: LivePreflightProgress[];
   summary: ReleaseGateSummary;
 };
