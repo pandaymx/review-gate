@@ -28,7 +28,11 @@
 
     <nav class="section-tabs" aria-label="Workspace sections">
       <div class="section-tabs-inner">
-        <button class="tab-btn active" id="tabCodeGate" data-tab="code" type="button">
+        <button class="tab-btn active" id="tabOverview" data-tab="overview" type="button">
+          Overview <span class="tab-sub">Home Workbench</span>
+          <span class="tab-badge" id="tabOverviewBadge">0</span>
+        </button>
+        <button class="tab-btn" id="tabCodeGate" data-tab="code" type="button">
           Code Gate <span class="tab-sub">PR Reviews</span>
           <span class="tab-badge" id="tabCodeBadge">0</span>
         </button>
@@ -40,7 +44,60 @@
     </nav>
 
     <main class="container">
-      <div id="paneCodeGate" class="tab-pane">
+      <div id="paneOverview" class="tab-pane">
+        <section class="kpi-grid kpi-grid-4" id="ovKpiGrid">
+          <div class="card kpi-card">
+            <div class="kpi-label">Open PRs</div>
+            <div class="kpi-value" id="ovKpiOpenPrs">0</div>
+            <div class="kpi-sub" id="ovKpiOpenSub">Prod 0 · Blocking 0</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">Code Gate Engine</div>
+            <div class="kpi-value" id="ovKpiLive">0 / 0</div>
+            <div class="kpi-sub">Running / Queued</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">Release Gate Activity</div>
+            <div class="kpi-value" id="ovKpiRelease">0 / 0</div>
+            <div class="kpi-sub">Active pipelines / Prod PRs</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="kpi-label">Closed-Loop Health</div>
+            <div class="kpi-value" id="ovKpiHealth">0 / 0 / 0</div>
+            <div class="kpi-sub">Verified / Warn / Failed</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>Action Required</h2>
+              <span class="muted">Prioritized across production PRs, post-deploy drift alerts, and blocking code reviews</span>
+            </div>
+            <span class="badge b-muted" id="ovActionBadge">0 items</span>
+          </div>
+          <div id="ovActionList" class="ov-action-list"></div>
+        </section>
+
+        <section class="split-grid ov-dual-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Code Gate Feed</h2>
+              <button class="btn btn-ghost btn-sm" id="ovGoCodeBtn" type="button">Open Code Gate →</button>
+            </div>
+            <div id="ovCodeFeed" class="ov-feed-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>Release Gate &amp; 6-Stage Runs</h2>
+              <button class="btn btn-ghost btn-sm" id="ovGoReleaseBtn" type="button">Open Release Gate →</button>
+            </div>
+            <div id="ovReleaseFeed" class="ov-feed-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <div id="paneCodeGate" class="tab-pane" hidden>
       <!-- Live Mission Control -->
       <section class="card live-card" id="liveSection">
         <div class="card-head">
@@ -195,9 +252,9 @@
             <div class="kpi-sub">Flagged as production impact</div>
           </div>
           <div class="card kpi-card">
-            <div class="kpi-label">Preflight Verdicts</div>
-            <div class="kpi-value" id="rgKpiVerdicts">0 / 0 / 0</div>
-            <div class="kpi-sub">GO / COND / NO_GO</div>
+            <div class="kpi-label">Closed-Loop Health</div>
+            <div class="kpi-value" id="rgKpiHealth">0 / 0 / 0</div>
+            <div class="kpi-sub">Verified / Warn / Failed</div>
           </div>
           <div class="card kpi-card">
             <div class="kpi-label">Audit Ledger</div>
@@ -205,6 +262,8 @@
             <div class="kpi-sub">Immutable approval records</div>
           </div>
         </section>
+
+        <div id="rgPipelineHost"></div>
 
         <section class="card">
           <div class="card-head">
@@ -217,7 +276,7 @@
         <section class="card">
           <div class="card-head">
             <h2>Release Approval Audit Ledger</h2>
-            <span class="muted">Append-only JSONL history</span>
+            <span class="muted">Append-only JSONL history (click any row to inspect 6-stage run)</span>
           </div>
           <div class="table-scroll">
             <table>
@@ -227,7 +286,7 @@
                   <th>Rule / Target</th>
                   <th>Source</th>
                   <th>Gate</th>
-                  <th>Action / Status</th>
+                  <th>Closed-Loop / Pipeline</th>
                   <th>Approver</th>
                   <th>Reason &amp; Detail</th>
                 </tr>
@@ -305,8 +364,18 @@
       <div class="rg-danger-box" id="rgModalWarning"></div>
       <form id="rgApproveForm" class="form-stack">
         <input id="rgRuleId" type="hidden" />
-        <input id="rgPrNumber" type="hidden" />
         <input id="rgTargetExpected" type="hidden" />
+        <label>
+          <span>Execution Mode</span>
+          <select id="rgModeSelect">
+            <option value="approve_and_execute">Approve &amp; Execute (merge PR / dispatch workflow + track 6-stage loop)</option>
+            <option value="approve_ack">Record Manual Approval Only (no PR merge; tags / manual rollout)</option>
+          </select>
+        </label>
+        <label id="rgPrFieldWrap">
+          <span>PR Number <span class="muted" id="rgPrHint">(required for merge_pr unless dry-run)</span></span>
+          <input id="rgPrNumber" type="number" min="1" placeholder="e.g. 12" />
+        </label>
         <div class="rg-form-row">
           <label>
             <span>Ref / Branch / Tag</span>

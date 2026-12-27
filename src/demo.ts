@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { appendReleaseAudit, saveReleasePreflight } from './release.ts';
+import { appendReleaseAudit, saveReleasePreflight, saveReleaseRun } from './release.ts';
 import { appendRunHistory, readRunHistory, writeStateAtomic } from './store.ts';
 import type {
   OpenPrItem,
@@ -80,12 +80,23 @@ export function getDemoReleasePolicy(): ReleaseGatePolicyFile {
         id: 'legal-edge-prod',
         name: 'Legal Static Docs (Edge CDN)',
         repo: 'acme/legal-docs',
+        sourceBranch: 'dev',
         branch: 'main',
         target: 'edge-static-cdn',
         effect: 'Merging into main automatically rsyncs static HTML to the public edge CDN.',
         actionType: 'merge_pr',
         mergeMethod: 'squash',
         requireConfirmPhrase: true,
+        deployWorkflows: ['deploy.yml'],
+        postDeployChecks: [
+          {
+            id: 'legal-public-manifest',
+            name: 'Public CDN Manifest Drift Check',
+            url: 'https://legal.example.com/manifest.json',
+            expectJsonField: 'published_at',
+            compareWithUrl: 'https://legal-staging.example.com/manifest.json',
+          },
+        ],
         checks: [
           {
             id: 'manifest-health',
@@ -108,6 +119,7 @@ export function getDemoReleasePolicy(): ReleaseGatePolicyFile {
         id: 'api-prod-cluster',
         name: 'API Gateway Production Rollout',
         repo: 'acme/api-gateway',
+        sourceBranch: 'dev',
         tagPattern: 'v*',
         branch: 'main',
         target: 'prod-api-cluster',
@@ -115,6 +127,15 @@ export function getDemoReleasePolicy(): ReleaseGatePolicyFile {
         actionType: 'workflow_dispatch',
         workflowId: 'deploy-prod.yml',
         requireConfirmPhrase: true,
+        deployWorkflows: ['deploy-prod.yml'],
+        postDeployChecks: [
+          {
+            id: 'api-health',
+            name: 'Production API Health Check',
+            url: 'https://api.example.com/healthz',
+            expectJsonField: 'status',
+          },
+        ],
         checks: [
           {
             id: 'blocking-issues',
@@ -160,6 +181,7 @@ export function seedDemoWorkspace(dataDir: string): OpenPrItem[] {
   const policyPath = path.join(dataDir, 'release-gate.json');
   const preflightsPath = path.join(dataDir, 'release_preflights.json');
   const auditPath = path.join(dataDir, 'release_audit.jsonl');
+  const runsPath = path.join(dataDir, 'release_runs.json');
 
   if (!fs.existsSync(policyPath)) {
     fs.writeFileSync(policyPath, `${JSON.stringify(getDemoReleasePolicy(), null, 2)}\n`, 'utf8');
@@ -295,6 +317,159 @@ export function seedDemoWorkspace(dataDir: string): OpenPrItem[] {
       executionDetail: 'Rejected by maya; no external action executed.',
       recordedAt: daysAgoIso(1, 17),
     }, auditPath);
+  }
+
+  if (!fs.existsSync(runsPath)) {
+    const tVerify = daysAgoIso(3, 14);
+    const tDrift = daysAgoIso(0, 7);
+    const tRej = daysAgoIso(1, 17);
+    saveReleaseRun(runsPath, {
+      runId: 'demo-rel-001',
+      approvalId: 'demo-rel-001',
+      preflightId: 'demo-pf-prev',
+      ruleId: 'api-prod-cluster',
+      ruleName: 'API Gateway Production Rollout',
+      repo: 'acme/api-gateway',
+      prNumber: null,
+      ref: 'v1.3.2',
+      headSha: '00112233445566778899aabbccddeeff00112233',
+      mergeCommitSha: '00112233445566778899aabbccddeeff00112233',
+      target: 'prod-api-cluster',
+      action: 'approve_and_execute',
+      actor: 'alex',
+      reason: 'Scheduled weekly patch release after staging smoke passed.',
+      dryRun: false,
+      decisionAtApproval: 'GO',
+      closedStatus: 'verified',
+      currentStage: 'closed',
+      stages: [
+        { key: 'preflight', label: 'Preflight', status: 'pass', summary: 'GO (B:0 W:0)', finishedAt: tVerify },
+        { key: 'approval', label: 'Approval', status: 'pass', summary: 'Approved by alex', finishedAt: tVerify },
+        { key: 'merge', label: 'Trigger', status: 'pass', summary: 'Dispatched deploy-prod.yml@v1.3.2', finishedAt: tVerify },
+        { key: 'pipeline', label: 'Pipeline', status: 'pass', summary: 'Run #18 passed (3/3 jobs)', finishedAt: tVerify },
+        { key: 'verify', label: 'Live Verify', status: 'pass', summary: '1/1 probe passed', finishedAt: tVerify },
+        { key: 'closed', label: 'Closed', status: 'pass', summary: 'Deployed and verified end-to-end', finishedAt: tVerify },
+      ],
+      workflowRun: {
+        id: 1800,
+        runNumber: 18,
+        workflowId: 'deploy-prod.yml',
+        status: 'success',
+        htmlUrl: 'https://git.example.com/acme/api-gateway/actions/runs/18',
+        startedAt: tVerify,
+        stoppedAt: tVerify,
+        durationMs: 42000,
+      },
+      jobs: [
+        { id: 1801, name: 'build-image', workflowId: 'deploy-prod.yml', runNumber: 18, status: 'success', url: 'https://git.example.com/acme/api-gateway/actions/runs/18', startedAt: tVerify, updatedAt: tVerify, durationMs: 18000 },
+        { id: 1802, name: 'rollout-cluster', workflowId: 'deploy-prod.yml', runNumber: 18, status: 'success', url: 'https://git.example.com/acme/api-gateway/actions/runs/18', startedAt: tVerify, updatedAt: tVerify, durationMs: 16000 },
+        { id: 1803, name: 'smoke-check', workflowId: 'deploy-prod.yml', runNumber: 18, status: 'success', url: 'https://git.example.com/acme/api-gateway/actions/runs/18', startedAt: tVerify, updatedAt: tVerify, durationMs: 8000 },
+      ],
+      verifyResults: [
+        { id: 'api-health', name: 'Production API Health Check', url: 'https://api.example.com/healthz', status: 'pass', httpStatus: 200, summary: 'HTTP 200 · status=ok', durationMs: 38 },
+      ],
+      events: [
+        { ts: tVerify, stage: 'approval', level: 'success', message: 'alex approved rollout v1.3.2' },
+        { ts: tVerify, stage: 'pipeline', level: 'success', message: 'Run #18 completed (3/3 jobs green)' },
+        { ts: tVerify, stage: 'verify', level: 'success', message: 'Production API Health Check: HTTP 200 · status=ok' },
+        { ts: tVerify, stage: 'closed', level: 'success', message: 'Release closed and audited.' },
+      ],
+      startedAt: tVerify,
+      updatedAt: tVerify,
+      finishedAt: tVerify,
+    });
+    saveReleaseRun(runsPath, {
+      runId: 'demo-rel-003',
+      approvalId: 'demo-rel-003',
+      preflightId: 'demo-pf-legal-1',
+      ruleId: 'legal-edge-prod',
+      ruleName: 'Legal Static Docs (Edge CDN)',
+      repo: 'acme/legal-docs',
+      prNumber: 11,
+      ref: 'main',
+      headSha: '778899aabbccddeeff00112233445566778899aa',
+      mergeCommitSha: '778899aabbccddeeff00112233445566778899aa',
+      target: 'edge-static-cdn',
+      action: 'approve_and_execute',
+      actor: 'maya',
+      reason: 'Published updated privacy policy; validating public CDN sync.',
+      dryRun: false,
+      decisionAtApproval: 'GO',
+      closedStatus: 'verify_warn',
+      currentStage: 'closed',
+      stages: [
+        { key: 'preflight', label: 'Preflight', status: 'pass', summary: 'GO (B:0 W:0)', finishedAt: tDrift },
+        { key: 'approval', label: 'Approval', status: 'pass', summary: 'Approved by maya', finishedAt: tDrift },
+        { key: 'merge', label: 'Trigger', status: 'pass', summary: 'Merged #11 via squash', finishedAt: tDrift },
+        { key: 'pipeline', label: 'Pipeline', status: 'pass', summary: 'Run #9 passed (3/3 jobs)', finishedAt: tDrift },
+        { key: 'verify', label: 'Live Verify', status: 'fail', summary: '1 probe drifted from baseline', finishedAt: tDrift },
+        { key: 'closed', label: 'Closed', status: 'warn', summary: 'Post-deploy drift detected — inspect origin routing', finishedAt: tDrift },
+      ],
+      workflowRun: {
+        id: 900,
+        runNumber: 9,
+        workflowId: 'deploy.yml',
+        status: 'success',
+        htmlUrl: 'https://git.example.com/acme/legal-docs/actions/runs/9',
+        startedAt: tDrift,
+        stoppedAt: tDrift,
+        durationMs: 11000,
+      },
+      jobs: [
+        { id: 901, name: 'validate', workflowId: 'deploy.yml', runNumber: 9, status: 'success', url: 'https://git.example.com/acme/legal-docs/actions/runs/9', startedAt: tDrift, updatedAt: tDrift, durationMs: 2000 },
+        { id: 902, name: 'deploy-local', workflowId: 'deploy.yml', runNumber: 9, status: 'success', url: 'https://git.example.com/acme/legal-docs/actions/runs/9', startedAt: tDrift, updatedAt: tDrift, durationMs: 3000 },
+        { id: 903, name: 'rsync-edge', workflowId: 'deploy.yml', runNumber: 9, status: 'success', url: 'https://git.example.com/acme/legal-docs/actions/runs/9', startedAt: tDrift, updatedAt: tDrift, durationMs: 6000 },
+      ],
+      verifyResults: [
+        { id: 'legal-public-manifest', name: 'Public CDN Manifest Drift Check', url: 'https://legal.example.com/manifest.json', status: 'fail', httpStatus: 200, summary: 'HTTP 200, but published_at=2026-12-03 drifted from baseline (2026-12-27)', durationMs: 92 },
+      ],
+      events: [
+        { ts: tDrift, stage: 'approval', level: 'success', message: 'maya approved PR #11' },
+        { ts: tDrift, stage: 'pipeline', level: 'success', message: 'deploy.yml Run #9 completed (3/3 jobs green)' },
+        { ts: tDrift, stage: 'verify', level: 'error', message: 'Public CDN Manifest Drift Check: published_at=2026-12-03 != baseline 2026-12-27' },
+        { ts: tDrift, stage: 'closed', level: 'warn', message: 'Closed with verification warning — check reverse-proxy origin.' },
+      ],
+      startedAt: tDrift,
+      updatedAt: tDrift,
+      finishedAt: tDrift,
+    });
+    saveReleaseRun(runsPath, {
+      runId: 'demo-rel-002',
+      approvalId: 'demo-rel-002',
+      preflightId: 'demo-pf-api-1',
+      ruleId: 'api-prod-cluster',
+      ruleName: 'API Gateway Production Rollout',
+      repo: 'acme/api-gateway',
+      prNumber: null,
+      ref: 'v1.4.0',
+      headSha: '22334455667788990011aabbccddeeff22334455',
+      mergeCommitSha: '',
+      target: 'prod-api-cluster',
+      action: 'reject',
+      actor: 'maya',
+      reason: 'Holding v1.4.0 until pre-prod issue #104 is closed.',
+      dryRun: false,
+      decisionAtApproval: 'NO_GO',
+      closedStatus: 'rejected',
+      currentStage: 'closed',
+      stages: [
+        { key: 'preflight', label: 'Preflight', status: 'fail', summary: 'NO_GO (B:1 W:2)', finishedAt: tRej },
+        { key: 'approval', label: 'Approval', status: 'fail', summary: 'Rejected by maya', finishedAt: tRej },
+        { key: 'merge', label: 'Trigger', status: 'skipped', summary: 'Skipped (rejected)' },
+        { key: 'pipeline', label: 'Pipeline', status: 'skipped', summary: 'Skipped (rejected)' },
+        { key: 'verify', label: 'Live Verify', status: 'skipped', summary: 'Skipped (rejected)' },
+        { key: 'closed', label: 'Closed', status: 'warn', summary: 'Rejected and audited', finishedAt: tRej },
+      ],
+      workflowRun: null,
+      jobs: [],
+      verifyResults: [],
+      events: [
+        { ts: tRej, stage: 'closed', level: 'warn', message: 'Rejected by maya; no external action executed.' },
+      ],
+      startedAt: tRej,
+      updatedAt: tRej,
+      finishedAt: tRej,
+    });
   }
 
   if (existing.length > 0) {

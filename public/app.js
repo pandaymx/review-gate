@@ -15,8 +15,10 @@ const state = {
   es: null,
   deepLinkHandled: false,
   highlightedRunId: '',
-  activeTab: 'code',
+  activeTab: 'overview',
   highlightRuleId: '',
+  selectedReleaseRunId: '',
+  livePreflights: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -300,17 +302,219 @@ function checkStatusBadge(status) {
   return '<span class="badge b-muted">SKIP</span>';
 }
 
+function closedStatusBadge(status) {
+  if (status === 'running') return '<span class="badge b-comment">⏳ RUNNING</span>';
+  if (status === 'verified') return '<span class="badge b-approve">✅ VERIFIED</span>';
+  if (status === 'verify_warn') return '<span class="badge b-warn">⚠️ DRIFT WARN</span>';
+  if (status === 'deploy_failed') return '<span class="badge b-req">❌ DEPLOY FAIL</span>';
+  if (status === 'merge_failed') return '<span class="badge b-req">❌ EXEC FAIL</span>';
+  if (status === 'recorded') return '<span class="badge b-comment">ACK RECORDED</span>';
+  if (status === 'dry_run') return '<span class="badge b-dry">DRY_RUN</span>';
+  if (status === 'rejected') return '<span class="badge b-warn">REJECTED</span>';
+  return `<span class="badge b-muted">${esc(status || 'UNKNOWN')}</span>`;
+}
+
+function stageBadge(status) {
+  if (status === 'running') return '<span class="badge b-comment">RUN</span>';
+  if (status === 'pass') return '<span class="badge b-approve">OK</span>';
+  if (status === 'warn') return '<span class="badge b-warn">WARN</span>';
+  if (status === 'fail') return '<span class="badge b-req">FAIL</span>';
+  return '<span class="badge b-muted">SKIP</span>';
+}
+
+function shortTime(iso) {
+  if (!iso) return '--:--:--';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '--:--:--' : d.toTimeString().slice(0, 8);
+}
+
+function focusReleaseRun(approvalId) {
+  if (!approvalId) return;
+  state.selectedReleaseRunId = approvalId;
+  renderReleasePipeline(state.dashboard?.releaseGate || {});
+  const host = $('rgPipelineHost');
+  if (host && typeof host.scrollIntoView === 'function') host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderReleasePipeline(rg) {
+  const host = $('rgPipelineHost');
+  if (!host) return;
+  const runs = Array.isArray(rg?.runs) ? rg.runs : [];
+  if (!runs.length) {
+    host.innerHTML = '<div class="rg-pipeline-card"><div class="muted">6-stage closed loop: Preflight → Approval → Trigger → Pipeline → Live Verify → Closed Audit. Approve a rule below to stream execution here.</div></div>';
+    return;
+  }
+  let selected = runs.find((r) => r.approvalId === state.selectedReleaseRunId);
+  if (!selected) {
+    selected = runs.find((r) => r.closedStatus === 'running') || runs[0];
+    state.selectedReleaseRunId = selected.approvalId;
+  }
+  const cls = selected.closedStatus === 'running' ? 'is-running'
+    : selected.closedStatus === 'verified' ? 'is-verified'
+      : selected.closedStatus === 'verify_warn' ? 'is-warn'
+        : (selected.closedStatus === 'deploy_failed' || selected.closedStatus === 'merge_failed') ? 'is-fail' : '';
+  const tabs = runs.slice(0, 6).map((r) => {
+    const active = r.approvalId === selected.approvalId ? ' active' : '';
+    const icon = r.closedStatus === 'verified' ? '✅' : (r.closedStatus === 'verify_warn' ? '⚠️' : (r.closedStatus === 'running' ? '⏳' : '•'));
+    return `<button type="button" class="rg-run-tab${active}" data-rg-select-run="${esc(r.approvalId)}">${icon} ${esc(r.repo.split('/').pop())}${r.prNumber ? `#${esc(r.prNumber)}` : (r.ref ? `@${esc(r.ref)}` : '')}</button>`;
+  }).join('');
+  const stages = (selected.stages || []).map((st, idx) => `
+    <div class="rg-step is-${esc(st.status || 'pending')}">
+      <div class="rg-step-top"><span>0${idx + 1} ${esc(st.label)}</span>${stageBadge(st.status)}</div>
+      <div class="rg-step-summary">${esc(st.summary || '')}</div>
+    </div>`).join('');
+  const jobs = Array.isArray(selected.jobs) ? selected.jobs : [];
+  const jobsHtml = jobs.length
+    ? jobs.map((j) => `<div class="rg-job-row"><div><strong>${esc(j.name)}</strong><div class="muted"><code>${esc(j.workflowId)}</code> · #${esc(j.runNumber)} · ${esc(fmtDuration(j.durationMs))}</div></div>${stageBadge(j.status === 'success' ? 'pass' : (j.status === 'failure' || j.status === 'failed' ? 'fail' : (j.status === 'running' ? 'running' : 'skipped')))}</div>`).join('')
+    : '<div class="muted">No CI/CD jobs linked for this execution.</div>';
+  const verifies = Array.isArray(selected.verifyResults) ? selected.verifyResults : [];
+  const verifiesHtml = verifies.length
+    ? verifies.map((v) => `<div class="rg-verify-row is-${esc(v.status)}"><div><strong>${esc(v.name)}</strong><div class="muted"><code>${esc(v.url)}</code></div><div>${esc(v.summary || '')}</div></div><div style="text-align:right;">${checkStatusBadge(v.status)}<div class="muted">${v.httpStatus ? `HTTP ${esc(v.httpStatus)}` : 'ERR'}</div></div></div>`).join('')
+    : '<div class="muted">No post-deploy probes executed.</div>';
+  const events = Array.isArray(selected.events) ? selected.events : [];
+  const eventsHtml = events.length
+    ? events.map((ev) => `<div class="rg-event-line is-${esc(ev.level || 'info')}"><span class="rg-event-ts">${esc(shortTime(ev.ts))}</span><span class="rg-event-stage">[${esc(ev.stage)}]</span><span class="rg-event-msg">${esc(ev.message)}</span></div>`).join('')
+    : '<div class="muted">No events recorded.</div>';
+  const wfUrl = safeHref(selected.workflowRun?.htmlUrl);
+  const canSync = selected.action === 'approve_and_execute' && !selected.dryRun && selected.closedStatus !== 'rejected' && selected.closedStatus !== 'merge_failed';
+  host.innerHTML = `
+    <div class="rg-run-tabs">${tabs}</div>
+    <section class="rg-pipeline-card ${cls}">
+      <div class="card-head" style="margin-bottom:0;">
+        <div>
+          <h2 style="margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${esc(selected.ruleName || selected.ruleId)} ${closedStatusBadge(selected.closedStatus)}</h2>
+          <div class="muted"><code>${esc(selected.repo)}${selected.prNumber ? `#${esc(selected.prNumber)}` : (selected.ref ? `@${esc(selected.ref)}` : '')}</code> → <code>${esc(selected.target)}</code> · Actor: ${esc(selected.actor)}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${wfUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(wfUrl)}" target="_blank" rel="noopener noreferrer">Run #${esc(selected.workflowRun.runNumber)} ↗</a>` : ''}
+          ${canSync ? `<button class="btn btn-sm" type="button" data-rg-sync="${esc(selected.approvalId)}">Sync Pipeline &amp; Verify</button>` : ''}
+        </div>
+      </div>
+      <div class="rg-stepper">${stages}</div>
+      <div class="rg-pipe-split">
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div class="rg-sub-panel"><strong>Pipeline Jobs (${jobs.length})</strong>${jobsHtml}</div>
+          <div class="rg-sub-panel"><strong>Post-Deploy Live Probes (${verifies.length})</strong>${verifiesHtml}</div>
+        </div>
+        <div class="rg-sub-panel"><strong>Live Event Timeline (${events.length})</strong><div class="rg-events-log">${eventsHtml}</div></div>
+      </div>
+    </section>`;
+}
+
+function renderOverview(dashboard) {
+  if (!dashboard) return;
+  const rg = dashboard.releaseGate || { rules: [], runs: [], latestPreflights: {}, summary: {} };
+  const rgSum = rg.summary || {};
+  const openPrs = Array.isArray(state.openPrs) ? state.openPrs : [];
+  const prodPrs = openPrs.filter((p) => Boolean(p.production_impact));
+  const history = Array.isArray(dashboard.history) ? dashboard.history : [];
+  const runs = Array.isArray(rg.runs) ? rg.runs : [];
+  const latestByPr = new Map();
+  for (const h of history) {
+    const k = `${h.repo}#${h.pr}`;
+    if (!latestByPr.has(k)) latestByPr.set(k, h);
+  }
+  const blockingPrs = openPrs.filter((p) => {
+    if (p.production_impact) return false;
+    const rev = latestByPr.get(`${p.repo}#${p.number}`);
+    const c = rev?.counts || {};
+    return rev && (rev.verdict === 'REQUEST_CHANGES' || Number(c.blocker || 0) > 0 || Number(c.high || 0) > 0);
+  });
+
+  const actions = [];
+  for (const p of prodPrs) {
+    actions.push({
+      priority: 'p0',
+      tag: 'PROD PR',
+      title: `${p.repo}#${p.number} ${p.title || ''}`,
+      sub: `Target: ${p.production_impact?.target || '-'} · ${p.head_ref || ''} → ${p.base_ref || ''}`,
+      kind: 'rule',
+      ruleId: p.production_impact?.ruleId || '',
+      btnLabel: 'Inspect / Approve',
+    });
+  }
+  for (const r of runs) {
+    if (r.closedStatus !== 'verify_warn' && r.closedStatus !== 'deploy_failed') continue;
+    const failV = (r.verifyResults || []).find((v) => v.status === 'fail');
+    actions.push({
+      priority: 'p0',
+      tag: r.closedStatus === 'deploy_failed' ? 'DEPLOY FAIL' : 'DRIFT ALERT',
+      title: `${r.ruleName || r.ruleId}${r.prNumber ? ` (#${r.prNumber})` : ''}`,
+      sub: failV ? `${failV.name}: ${failV.summary}` : `Target: ${r.target}`,
+      kind: 'run',
+      approvalId: r.approvalId,
+      btnLabel: 'Open 6-Stage Run',
+    });
+  }
+  for (const p of blockingPrs) {
+    const rev = latestByPr.get(`${p.repo}#${p.number}`);
+    actions.push({
+      priority: 'p1',
+      tag: 'CODE BLOCK',
+      title: `${p.repo}#${p.number} ${p.title || ''}`,
+      sub: `Verdict: ${rev?.verdict || 'REQUEST_CHANGES'} · B:${rev?.counts?.blocker || 0} H:${rev?.counts?.high || 0}`,
+      kind: 'code',
+      btnLabel: 'Open Code Gate',
+    });
+  }
+
+  $('tabOverviewBadge').textContent = String(actions.length);
+  $('ovKpiOpenPrs').textContent = String(openPrs.length);
+  $('ovKpiOpenSub').textContent = `Prod ${prodPrs.length} · Blocking ${blockingPrs.length}`;
+  $('ovKpiLive').textContent = `${dashboard.inFlight ? 1 : 0} / ${(dashboard.queue || []).length}`;
+  $('ovKpiRelease').textContent = `${rgSum.activeRuns || 0} / ${prodPrs.length}`;
+  $('ovKpiHealth').textContent = `${rgSum.verified || 0} / ${rgSum.verifyWarn || 0} / ${rgSum.deployFailed || 0}`;
+  $('ovActionBadge').textContent = `${actions.length} item(s)`;
+
+  const actionList = $('ovActionList');
+  if (!actions.length) {
+    actionList.innerHTML = '<div class="ov-action-item is-ok"><div><strong>All clear</strong><div class="muted">No blocking PRs, pending prod merges, or post-deploy drift alerts.</div></div></div>';
+  } else {
+    actionList.innerHTML = actions.map((a) => `
+      <div class="ov-action-item is-${a.priority}">
+        <div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span class="badge ${a.priority === 'p0' ? 'b-req' : 'b-warn'}">${esc(a.tag)}</span><strong>${esc(a.title)}</strong></div>
+          <div class="muted" style="margin-top:3px;">${esc(a.sub)}</div>
+        </div>
+        <button class="btn btn-sm ${a.priority === 'p0' ? 'btn-danger' : ''}" type="button" data-ov-kind="${esc(a.kind)}" data-ov-rule="${esc(a.ruleId || '')}" data-ov-run="${esc(a.approvalId || '')}">${esc(a.btnLabel)}</button>
+      </div>`).join('');
+  }
+
+  const codeParts = ['<div class="ov-feed-lbl">Recent PR Reviews</div>'];
+  for (const h of history.slice(0, 5)) {
+    codeParts.push(`<button type="button" class="ov-feed-row" data-ov-open-report="${esc(h.report_file || '')}" data-ov-title="${esc(`${h.repo}#${h.pr} ${h.title || ''}`)}"><span><strong>${esc(h.repo)}#${esc(h.pr)}</strong> ${esc(h.title || '')}</span>${verdictBadge(h)}</button>`);
+  }
+  $('ovCodeFeed').innerHTML = codeParts.join('') || '<div class="muted">No reviews yet.</div>';
+
+  const relParts = ['<div class="ov-feed-lbl">Production Rules</div>'];
+  for (const rule of rg.rules || []) {
+    const pf = (rg.latestPreflights || {})[rule.id] || null;
+    const matchedPr = prodPrs.find((p) => p.production_impact?.ruleId === rule.id) || null;
+    relParts.push(`<button type="button" class="ov-feed-row" data-ov-rule="${esc(rule.id)}"><span><strong>${esc(rule.name || rule.id)}</strong><div class="muted"><code>${esc(rule.repo)}</code> · ${matchedPr ? `PR #${esc(matchedPr.number)}` : 'No open PR'}</div></span>${decisionBadge(pf?.decision || '')}</button>`);
+  }
+  relParts.push('<div class="ov-feed-lbl">Recent 6-Stage Runs</div>');
+  for (const rr of runs.slice(0, 4)) {
+    relParts.push(`<button type="button" class="ov-feed-row" data-ov-run="${esc(rr.approvalId)}"><span><strong>${esc(rr.repo)}${rr.prNumber ? `#${esc(rr.prNumber)}` : (rr.ref ? `@${esc(rr.ref)}` : '')}</strong> · ${esc(rr.actor || '')}</span>${closedStatusBadge(rr.closedStatus)}</button>`);
+  }
+  $('ovReleaseFeed').innerHTML = relParts.join('');
+}
+
 function renderReleaseGate(rg) {
-  const safeRg = rg || { enabled: false, rules: [], latestPreflights: {}, recentApprovals: [], summary: { rulesCount: 0, go: 0, conditionalGo: 0, noGo: 0, totalApprovals: 0 } };
-  const s = safeRg.summary || { rulesCount: 0, go: 0, conditionalGo: 0, noGo: 0, totalApprovals: 0 };
+  const safeRg = rg || { enabled: false, rules: [], latestPreflights: {}, recentApprovals: [], runs: [], summary: { rulesCount: 0, go: 0, conditionalGo: 0, noGo: 0, totalApprovals: 0, activeRuns: 0, verified: 0, verifyWarn: 0, deployFailed: 0 } };
+  const s = safeRg.summary || {};
+  const runs = Array.isArray(safeRg.runs) ? safeRg.runs : [];
+  const runsByApproval = new Map(runs.map((r) => [r.approvalId, r]));
   $('rgKpiRules').textContent = String(s.rulesCount || 0);
   $('rgKpiPolicyPath').textContent = safeRg.policyPath ? safeRg.policyPath.split('/').pop() : 'Configure release-gate.json';
-  $('rgKpiVerdicts').textContent = `${s.go || 0} / ${s.conditionalGo || 0} / ${s.noGo || 0}`;
+  $('rgKpiHealth').textContent = `${s.verified || 0} / ${s.verifyWarn || 0} / ${s.deployFailed || 0}`;
   $('rgKpiApprovals').textContent = String(s.totalApprovals || 0);
+  $('rgKpiProdPrs').textContent = String((state.openPrs || []).filter((p) => Boolean(p.production_impact)).length);
   $('releaseTokenBadge').hidden = !safeRg.approvalTokenRequired;
-  const badgeCount = (s.noGo || 0) || (safeRg.rules || []).length;
+  const badgeCount = (s.activeRuns || 0) || (s.noGo || 0) || (safeRg.rules || []).length;
   $('tabReleaseBadge').textContent = String(badgeCount);
   $('rgRulesStatus').textContent = safeRg.enabled ? `${safeRg.rules.length} rule(s) active` : 'No production rules configured';
+
+  renderReleasePipeline(safeRg);
 
   const container = $('rgRulesContainer');
   if (!safeRg.rules || safeRg.rules.length === 0) {
@@ -318,11 +522,20 @@ function renderReleaseGate(rg) {
   } else {
     container.innerHTML = safeRg.rules.map((rule) => {
       const pf = (safeRg.latestPreflights || {})[rule.id] || null;
+      const livePf = state.livePreflights[rule.id] || null;
       const matchedPr = (state.openPrs || []).find((p) => p.production_impact && p.production_impact.ruleId === rule.id) || null;
+      const lastRun = runs.find((r) => r.ruleId === rule.id) || null;
+      const baseForgejo = (state.dashboard?.service?.forgejoPublicBaseUrl || '').replace(/\/+$/, '');
+      const compareUrl = rule.sourceBranch && rule.branch && baseForgejo
+        ? `${baseForgejo}/${rule.repo}/compare/${encodeURIComponent(rule.branch)}...${encodeURIComponent(rule.sourceBranch)}`
+        : '';
       const prInfo = matchedPr
         ? `<div>Open PR: <code>${esc(matchedPr.repo)}#${esc(matchedPr.number)}</code> (${esc(matchedPr.head_ref)} → ${esc(matchedPr.base_ref)})</div>`
+        : `<div class="muted">No open PR targeting <code>${esc(rule.branch || 'main')}</code>${compareUrl ? ` · <a href="${esc(safeHref(compareUrl))}" target="_blank" rel="noopener noreferrer">Create ${esc(rule.sourceBranch)} → ${esc(rule.branch)} PR ↗</a>` : ''}</div>`;
+      const liveHtml = livePf
+        ? `<div class="rg-live-preflight"><strong>Live Pre-flight (${esc(livePf.completedProbes)}/${esc(livePf.totalProbes)})</strong>${(livePf.steps || []).map((st) => `<div class="rg-live-pf-step"><span>${esc(st.name)}</span>${stageBadge(st.status)}</div>`).join('')}</div>`
         : '';
-      const checksHtml = pf && Array.isArray(pf.checks) && pf.checks.length
+      const checksHtml = liveHtml || (pf && Array.isArray(pf.checks) && pf.checks.length
         ? pf.checks.map((c) => {
             const details = Array.isArray(c.details) && c.details.length
               ? `<ul class="rg-check-details">${c.details.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>`
@@ -338,10 +551,12 @@ function renderReleaseGate(rg) {
               </div>
             `;
           }).join('')
-        : '<div class="muted">No pre-flight report yet. Click <strong>Run Pre-flight</strong> to evaluate read-only probes.</div>';
+        : '<div class="muted">No pre-flight report yet. Click <strong>Run Pre-flight</strong> to evaluate read-only probes.</div>');
       const hl = state.highlightRuleId === rule.id ? ' rg-highlight' : '';
       const prNumAttr = matchedPr ? String(matchedPr.number) : '';
       const refAttr = matchedPr ? (matchedPr.base_ref || rule.branch || 'main') : (pf?.ref || rule.branch || 'main');
+      const approveBtnCls = matchedPr ? 'btn btn-sm btn-danger' : 'btn btn-sm';
+      const approveBtnTxt = matchedPr ? 'Approve &amp; Execute…' : 'Ack / Specify PR…';
       return `
         <article class="rg-rule-card${hl}" data-rule-card="${esc(rule.id)}">
           <div class="rg-rule-head">
@@ -355,10 +570,13 @@ function renderReleaseGate(rg) {
           ${prInfo}
           <div class="rg-checks">${checksHtml}</div>
           <div class="rg-rule-actions">
-            <span class="muted">${pf ? `Evaluated ${esc(fmtTime(pf.evaluatedAt))} · B:${pf.blockers} W:${pf.warnings}` : `Action: ${esc(rule.actionType || 'merge_pr')}`}</span>
+            <span class="muted" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span>${pf ? `Evaluated ${esc(fmtTime(pf.evaluatedAt))} · B:${pf.blockers} W:${pf.warnings}` : `Action: ${esc(rule.actionType || 'merge_pr')}`}</span>
+              ${lastRun ? `<button type="button" class="rg-last-run-btn" data-rg-focus-run="${esc(lastRun.approvalId)}">${closedStatusBadge(lastRun.closedStatus)}</button>` : ''}
+            </span>
             <div>
               <button class="btn btn-sm" data-rg-preflight="${esc(rule.id)}" data-rg-pr="${esc(prNumAttr)}" data-rg-ref="${esc(refAttr)}" type="button">Run Pre-flight</button>
-              <button class="btn btn-sm btn-danger" data-rg-approve="${esc(rule.id)}" data-rg-pr="${esc(prNumAttr)}" data-rg-ref="${esc(refAttr)}" type="button">Approve &amp; Execute…</button>
+              <button class="${approveBtnCls}" data-rg-approve="${esc(rule.id)}" data-rg-pr="${esc(prNumAttr)}" data-rg-ref="${esc(refAttr)}" type="button">${approveBtnTxt}</button>
             </div>
           </div>
         </article>
@@ -372,16 +590,18 @@ function renderReleaseGate(rg) {
     auditBody.innerHTML = '<tr><td colspan="7" class="empty-cell">No approval records yet</td></tr>';
   } else {
     auditBody.innerHTML = approvals.map((a) => {
-      const statusCls = a.executionStatus === 'executed' ? 'b-approve'
-        : a.executionStatus === 'rejected' || a.executionStatus === 'failed' ? 'b-req'
-          : a.executionStatus === 'dry_run' ? 'b-dry' : 'b-comment';
+      const matchedRun = runsByApproval.get(a.approvalId);
+      const badge = matchedRun
+        ? closedStatusBadge(matchedRun.closedStatus)
+        : `<span class="badge ${a.executionStatus === 'executed' ? 'b-approve' : (a.executionStatus === 'rejected' || a.executionStatus === 'failed' ? 'b-req' : (a.executionStatus === 'dry_run' ? 'b-dry' : 'b-comment'))}">${esc(a.executionStatus)}</span>`;
+      const wfUrl = safeHref(matchedRun?.workflowRun?.htmlUrl || a.workflowRunUrl);
       return `
-        <tr>
+        <tr class="rg-audit-row" data-rg-audit-run="${esc(a.approvalId)}">
           <td class="muted">${esc(fmtTime(a.recordedAt))}</td>
           <td><strong>${esc(a.ruleId)}</strong><div class="muted"><code>${esc(a.target)}</code></div></td>
           <td><code>${esc(a.repo)}${a.prNumber ? `#${esc(a.prNumber)}` : (a.ref ? `@${esc(a.ref)}` : '')}</code></td>
           <td>${decisionBadge(a.decisionAtApproval)}${a.overrideNoGo ? ' <span class="badge b-warn">OVERRIDE</span>' : ''}</td>
-          <td><span class="badge ${statusCls}">${esc(a.executionStatus)}</span></td>
+          <td>${badge}${wfUrl ? ` <a href="${esc(wfUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Run ↗</a>` : ''}</td>
           <td>${esc(a.actor)}</td>
           <td><div>${esc(a.reason)}</div><div class="muted">${esc(a.executionDetail || '')}</div></td>
         </tr>
@@ -391,12 +611,15 @@ function renderReleaseGate(rg) {
 }
 
 function switchTab(tab, highlightRuleId = '') {
-  state.activeTab = tab === 'release' ? 'release' : 'code';
+  state.activeTab = tab === 'release' ? 'release' : (tab === 'code' ? 'code' : 'overview');
   if (highlightRuleId) state.highlightRuleId = highlightRuleId;
+  $('paneOverview').hidden = state.activeTab !== 'overview';
   $('paneCodeGate').hidden = state.activeTab !== 'code';
   $('paneReleaseGate').hidden = state.activeTab !== 'release';
+  $('tabOverview').classList.toggle('active', state.activeTab === 'overview');
   $('tabCodeGate').classList.toggle('active', state.activeTab === 'code');
   $('tabReleaseGate').classList.toggle('active', state.activeTab === 'release');
+  if (state.activeTab === 'overview') renderOverview(state.dashboard);
   if (state.activeTab === 'release') {
     renderReleaseGate(state.dashboard?.releaseGate);
     if (highlightRuleId) {
@@ -525,6 +748,7 @@ function renderAll(dashboard) {
   renderRepoStats(dashboard.stats?.byRepo || []);
   renderHistory(dashboard.history || []);
   renderReleaseGate(dashboard.releaseGate);
+  renderOverview(dashboard);
   applyDeepLinkFromUrl(dashboard);
 }
 
@@ -647,6 +871,7 @@ async function loadOpenPrs(force = false) {
     const data = await resp.json();
     state.openPrs = data.pulls || [];
     renderOpenPrs(state.openPrs);
+    renderOverview(state.dashboard);
     populateRepoSuggestions(state.dashboard?.service, state.dashboard?.history);
   } catch (err) {
     $('openPrCountText').textContent = `Load failed: ${err.message}`;
@@ -688,6 +913,30 @@ function connectSse() {
       state.dashboard.inFlight = JSON.parse(e.data);
       $('lastUpdateText').textContent = `Stream: ${fmtTime(new Date().toISOString())}`;
       renderLiveCard(state.dashboard.inFlight, state.dashboard.queue);
+    } catch { /* ignore */ }
+  });
+  es.addEventListener('release_run', (e) => {
+    try {
+      if (!state.dashboard) return;
+      const run = JSON.parse(e.data);
+      if (!run || !run.approvalId) return;
+      if (!state.dashboard.releaseGate) state.dashboard.releaseGate = { rules: [], runs: [], latestPreflights: {}, recentApprovals: [], summary: {} };
+      const list = Array.isArray(state.dashboard.releaseGate.runs) ? [...state.dashboard.releaseGate.runs] : [];
+      const idx = list.findIndex((x) => x.approvalId === run.approvalId);
+      if (idx >= 0) list[idx] = run;
+      else list.unshift(run);
+      state.dashboard.releaseGate.runs = list.slice(0, 30);
+      renderReleaseGate(state.dashboard.releaseGate);
+      renderOverview(state.dashboard);
+    } catch { /* ignore */ }
+  });
+  es.addEventListener('release_preflight', (e) => {
+    try {
+      const frame = JSON.parse(e.data);
+      if (!frame || !frame.ruleId) return;
+      if (!frame.currentProbe && frame.completedProbes >= frame.totalProbes) delete state.livePreflights[frame.ruleId];
+      else state.livePreflights[frame.ruleId] = frame;
+      renderReleaseGate(state.dashboard?.releaseGate);
     } catch { /* ignore */ }
   });
   es.onerror = () => {
@@ -743,17 +992,84 @@ function wireEvents() {
     }
   });
 
+  $('tabOverview').addEventListener('click', () => switchTab('overview'));
   $('tabCodeGate').addEventListener('click', () => switchTab('code'));
   $('tabReleaseGate').addEventListener('click', () => switchTab('release'));
+  $('ovGoCodeBtn').addEventListener('click', () => switchTab('code'));
+  $('ovGoReleaseBtn').addEventListener('click', () => switchTab('release'));
+
+  $('paneOverview').addEventListener('click', (e) => {
+    const openRep = e.target.closest('[data-ov-open-report]');
+    if (openRep && openRep.dataset.ovOpenReport) {
+      openReport(openRep.dataset.ovOpenReport, openRep.dataset.ovTitle || '', '', '');
+      return;
+    }
+    const ruleEl = e.target.closest('[data-ov-rule]');
+    if (ruleEl && ruleEl.dataset.ovRule) {
+      switchTab('release', ruleEl.dataset.ovRule);
+      return;
+    }
+    const runEl = e.target.closest('[data-ov-run]');
+    if (runEl && runEl.dataset.ovRun) {
+      switchTab('release');
+      focusReleaseRun(runEl.dataset.ovRun);
+      return;
+    }
+    const kindEl = e.target.closest('[data-ov-kind="code"]');
+    if (kindEl) switchTab('code');
+  });
+
+  $('rgPipelineHost').addEventListener('click', async (e) => {
+    const tabBtn = e.target.closest('[data-rg-select-run]');
+    if (tabBtn) {
+      state.selectedReleaseRunId = tabBtn.dataset.rgSelectRun || '';
+      renderReleasePipeline(state.dashboard?.releaseGate || {});
+      return;
+    }
+    const syncBtn = e.target.closest('[data-rg-sync]');
+    if (syncBtn) {
+      syncBtn.disabled = true;
+      try {
+        const resp = await fetch('/api/v1/release/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approvalId: syncBtn.dataset.rgSync }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const dResp = await fetch('/api/v1/dashboard');
+        if (dResp.ok) renderAll(await dResp.json());
+      } catch (err) {
+        alert(`Sync failed: ${err.message}`);
+      } finally {
+        syncBtn.disabled = false;
+      }
+    }
+  });
+
+  $('rgAuditBody').addEventListener('click', (e) => {
+    const row = e.target.closest('tr[data-rg-audit-run]');
+    if (row && row.dataset.rgAuditRun) focusReleaseRun(row.dataset.rgAuditRun);
+  });
 
   const rgModal = $('releaseModal');
   const closeRgModal = () => { rgModal.hidden = true; $('rgModalError').hidden = true; };
   const syncRgConfirmState = () => {
+    const mode = $('rgModeSelect').value || 'approve_and_execute';
+    const isExec = mode === 'approve_and_execute';
+    const dryRun = $('rgDryRun').checked;
+    $('rgPrFieldWrap').hidden = !isExec;
+    const prVal = $('rgPrNumber').value.trim();
+    const prNum = Number(prVal);
+    const rg = state.dashboard?.releaseGate || {};
+    const rule = (rg.rules || []).find((r) => r.id === $('rgRuleId').value);
+    const needsPr = isExec && !dryRun && (rule?.actionType || 'merge_pr') === 'merge_pr';
+    const prValid = !needsPr || (Number.isInteger(prNum) && prNum > 0);
     const expected = $('rgTargetExpected').value;
     const actual = $('rgConfirmTarget').value.trim();
     const isNoGo = !$('rgOverrideWrap').hidden;
     const overridden = $('rgOverrideNoGo').checked;
-    $('btnConfirmRelease').disabled = (actual !== expected) || (isNoGo && !overridden);
+    $('btnConfirmRelease').disabled = (actual !== expected) || (isNoGo && !overridden) || !prValid;
+    $('btnConfirmRelease').textContent = isExec ? 'Confirm Execute' : 'Record Approval';
   };
   const openRgModal = (ruleId, prNumber, ref) => {
     const rg = state.dashboard?.releaseGate || {};
@@ -761,7 +1077,9 @@ function wireEvents() {
     if (!rule) return;
     const pf = (rg.latestPreflights || {})[ruleId] || null;
     $('rgRuleId').value = ruleId;
-    $('rgPrNumber').value = prNumber || '';
+    const resolvedPr = prNumber || (pf?.prNumber ? String(pf.prNumber) : '');
+    $('rgModeSelect').value = (resolvedPr || rule.actionType === 'workflow_dispatch') ? 'approve_and_execute' : 'approve_ack';
+    $('rgPrNumber').value = resolvedPr;
     $('rgTargetExpected').value = rule.target;
     $('rgRef').value = ref || rule.branch || 'main';
     $('rgModalTitle').textContent = `Approve Release: ${rule.name || rule.id}`;
@@ -780,10 +1098,18 @@ function wireEvents() {
   };
   $('rgConfirmTarget').addEventListener('input', syncRgConfirmState);
   $('rgOverrideNoGo').addEventListener('change', syncRgConfirmState);
+  $('rgModeSelect').addEventListener('change', syncRgConfirmState);
+  $('rgPrNumber').addEventListener('input', syncRgConfirmState);
+  $('rgDryRun').addEventListener('change', syncRgConfirmState);
   $('btnCloseRgModal').addEventListener('click', closeRgModal);
   $('btnCancelRgModal').addEventListener('click', closeRgModal);
 
   $('rgRulesContainer').addEventListener('click', async (e) => {
+    const focusBtn = e.target.closest('button[data-rg-focus-run]');
+    if (focusBtn) {
+      focusReleaseRun(focusBtn.dataset.rgFocusRun || '');
+      return;
+    }
     const pfBtn = e.target.closest('button[data-rg-preflight]');
     if (pfBtn) {
       pfBtn.disabled = true;
@@ -818,15 +1144,17 @@ function wireEvents() {
   const submitReleaseAction = async (action) => {
     const errBox = $('rgModalError');
     errBox.hidden = true;
+    const resolvedAction = action === 'reject' ? 'reject' : ($('rgModeSelect').value || 'approve_and_execute');
+    const prRaw = $('rgPrNumber').value.trim();
     try {
       const resp = await fetch('/api/v1/release/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ruleId: $('rgRuleId').value,
-          prNumber: $('rgPrNumber').value ? Number($('rgPrNumber').value) : null,
+          prNumber: resolvedAction === 'approve_and_execute' && prRaw ? Number(prRaw) : null,
           ref: $('rgRef').value.trim(),
-          action,
+          action: resolvedAction,
           actor: $('rgActor').value.trim(),
           reason: $('rgReason').value.trim(),
           confirmTarget: $('rgConfirmTarget').value.trim(),
@@ -837,6 +1165,7 @@ function wireEvents() {
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (data.approvalId) state.selectedReleaseRunId = data.approvalId;
       closeRgModal();
       const dResp = await fetch('/api/v1/dashboard');
       if (dResp.ok) renderAll(await dResp.json());

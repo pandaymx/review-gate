@@ -5,12 +5,24 @@
       "id": "legal-edge-prod",
       "name": "Legal Static Docs (Edge CDN)",
       "repo": "acme/legal-docs",
+      "sourceBranch": "dev",
       "branch": "main",
       "target": "edge-static-cdn",
       "effect": "Merging into main automatically rsyncs static HTML to the public edge CDN.",
       "actionType": "merge_pr",
       "mergeMethod": "squash",
       "requireConfirmPhrase": true,
+      "deployWorkflows": ["deploy.yml"],
+      "postDeployChecks": [
+        {
+          "id": "legal-public-manifest",
+          "name": "Public CDN Manifest Drift Check",
+          "url": "https://legal.example.com/manifest.json",
+          "expectJsonField": "published_at",
+          "compareWithUrl": "https://legal-staging.example.com/manifest.json",
+          "timeoutMs": 8000
+        }
+      ],
       "checks": [
         {
           "id": "manifest-health",
@@ -33,6 +45,7 @@
       "id": "api-prod-cluster",
       "name": "API Gateway Production Rollout",
       "repo": "acme/api-gateway",
+      "sourceBranch": "dev",
       "tagPattern": "v*",
       "branch": "main",
       "target": "prod-api-cluster",
@@ -40,6 +53,16 @@
       "actionType": "workflow_dispatch",
       "workflowId": "deploy-prod.yml",
       "requireConfirmPhrase": true,
+      "deployWorkflows": ["deploy-prod.yml"],
+      "postDeployChecks": [
+        {
+          "id": "api-health",
+          "name": "Production API Health Check",
+          "url": "https://api.example.com/healthz",
+          "expectJsonField": "status",
+          "timeoutMs": 8000
+        }
+      ],
       "checks": [
         {
           "id": "blocking-issues",
