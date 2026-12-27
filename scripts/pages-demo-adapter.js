@@ -32,7 +32,8 @@
   function patchDemoBanner() {
     const badge = document.getElementById('demoBadge');
     if (badge) {
-      badge.textContent = 'STATIC SANDBOX · GITHUB PAGES';
+      badge.textContent = 'SANDBOX';
+      badge.title = 'Static interactive sandbox running in your browser (GitHub Pages)';
       badge.hidden = false;
     }
   }

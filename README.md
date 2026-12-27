@@ -42,8 +42,10 @@ flowchart LR
   - Matches Forgejo Actions `runs` / `tasks` by `merge_commit_sha`, executes post-deploy read-only HTTP & JSON-field baseline drift probes (`postDeployChecks[]`), and appends immutable `recordType: "closure"` receipts to `data/release_audit.jsonl`.
   - Exposes `GET /api/v1/release/runs` and `POST /api/v1/release/sync` (both guarded by LAN/Tailscale internal access checks).
   - Approval modal provides an explicit execution mode selector (`Approve & Execute` vs `Record Manual Approval Only`) and visible PR number validation.
-- **Live SSE Mission Control Dashboard**:
-  - 6-stage live progress tracker, elapsed/budget bar, inference turns & active channels, 5 KPI cards, 14-day SVG trend chart, repository breakdown, Open PRs list with Dry-Run / Review actions, history filters, deep links (`?report=...&run=...`), and a safe HTML-escaped Markdown reader drawer.
+- **Live SSE Mission Control Workbench (Tailwind CSS v4 · Light/Dark · EN/中文)**:
+  - Collapsible-sidebar 6-view workbench (`Workspace Home`, `Review Inbox` Master-Detail, `Live Monitor`, `Insights`, `Review Ledger`, `Release Gate`) compiled with **Tailwind CSS v4** into a single offline stylesheet (`public/styles.css`, keeping `"dependencies": {}` zero runtime dependencies).
+  - Supports **Light Workbench / Dark Graphite** dual themes and instant **EN / 中文** bilingual switching persisted in `localStorage`.
+  - Includes 6-stage live progress ring, 14-day SVG trend chart with hover tooltips, clickable repository health cards, resolvable finding cards & checklists persisted locally, and a safe HTML-escaped Markdown reader.
 - **Pluggable Zero-Dependency Runners**:
   - `openai-compatible`: Native `fetch` to OpenAI, DeepSeek, Ollama, vLLM, or Gemini OpenAI-compatible endpoints (API key optional for loopback/private hosts like local Ollama).
   - `command`: Shell command adapter with safe POSIX single-quote escaped placeholders (`{promptFile}`, `{reportPath}`, `{repo}`, `{pr}`, `{headSha}`, `{mode}`, `{timeoutSeconds}`, `{repoDir}`, `{deltaPath}`) and `RG_*` env vars.
@@ -189,6 +191,7 @@ docker run --rm -p 48097:48097 --env-file .env -v $(pwd)/data:/data review-gate
 
 ```bash
 bun install
+bun run build:css
 bun run sync:assets
 bun run typecheck
 bun test
@@ -208,5 +211,5 @@ Licensed under **`MITNC-1.0`** (`LicenseRef-MITNC-1.0`). See [LICENSE](./LICENSE
 
 - **Code Gate（AI PR 审阅）**：三层智能复审（`carry_forward` / `incremental` / `full`）、轮次折叠评论、正式锁/解锁合并与多 Runner 插拔（OpenAI 兼容接口 / 通用 CLI / Antigravity CLI / 离线 Mock）。
 - **Release Gate（生产发布门禁与审批，硬隔离）**：通过 `release-gate.json` 声明生产规则并自动给命中的 PR 打上 **`PROD · <target>`** 警示标；内置只读预检探针（阻断/验收 Issue、`sql-migrations` 破坏性 DDL 扫描、HTTP 产物探活、SonarQube 质量门禁、自定义 `command` 钩子）；执行合并或部署前强制校验目标名称二次确认、可选 `RELEASE_APPROVAL_TOKEN` 与 `NO_GO` 显式豁免，全部操作写入不可变 `release_audit.jsonl`。
-- **v0.3.0 统一总览工作台与 6 阶段闭环流水线**：默认首页 `Overview` 聚合待处理生产 PR、漂移告警与代码阻塞项；发布执行全链路追踪 `Preflight → Approval → Trigger → Pipeline → Live Verify → Closed Audit`（支持 Forgejo Actions Jobs 跟踪、JSON 字段基准源漂移比对、`release_preflight` / `release_run` SSE 推送及 `GET /api/v1/release/runs`、`POST /api/v1/release/sync`）。
+- **v0.3.0 统一总览工作台与 6 阶段闭环流水线**：基于 **Tailwind CSS v4**（编译为单一离线 CSS，保持零运行时依赖）构建的 6 视图侧边栏工作台，支持 **浅色 / 暗黑石墨双主题** 与 **EN / 中文一键切换**；默认首页 `Overview` 聚合待处理生产 PR、漂移告警与代码阻塞项；发布执行全链路追踪 `Preflight → Approval → Trigger → Pipeline → Live Verify → Closed Audit`。
 - **10 秒离线体验**：运行 `bun run demo`（或 `node bin/review-gate.ts demo`）即可体验双分区工作台；也可直接打开 **[GitHub Pages 在线交互演示](https://pandaymx.github.io/review-gate/)**（纯浏览器静态沙箱，无需安装或 API Key）。

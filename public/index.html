@@ -1,420 +1,557 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Review Gate — Code &amp; Release Gate Console</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Review Gate — Code &amp; Release Gate Workbench</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-dot" id="serviceDot" title="Service status"></div>
-        <div>
-          <h1 id="brandTitle">Review Gate</h1>
-          <p class="subtitle">AI PR review gate &amp; production release approval console</p>
+    <!-- Collapsible Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sb-brand">
+        <div class="sb-logo-link">
+          <svg class="sb-logo" viewBox="0 0 32 32" aria-hidden="true">
+            <defs>
+              <linearGradient id="rgLogoGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#2563eb"/>
+                <stop offset="100%" stop-color="#4f46e5"/>
+              </linearGradient>
+            </defs>
+            <rect width="32" height="32" rx="8.5" fill="url(#rgLogoGrad)"/>
+            <circle cx="10.5" cy="10.5" r="2.5" fill="none" stroke="#fff" stroke-width="1.8"/>
+            <circle cx="10.5" cy="21.5" r="2.5" fill="none" stroke="#fff" stroke-width="1.8"/>
+            <circle cx="21.5" cy="16" r="2.7" fill="#fb7185"/>
+            <path d="M10.5 13v6M13 10.5h3.2c2.1 0 3.2 1.2 3.2 2.9" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <div class="sb-title-wrap">
+            <div class="sb-title">
+              <span id="brandTitle">Review Gate</span>
+              <span class="badge badge-purple" id="demoBadge" style="height:17px;font-size:9px;padding:0 5px;" hidden>DEMO</span>
+            </div>
+            <div class="sb-sub" data-i18n="brand.sub">Code &amp; Release Gate</div>
+          </div>
         </div>
-      </div>
-      <div class="topbar-meta">
-        <span class="pill pill-demo" id="demoBadge" hidden>DEMO MODE</span>
-        <span class="pill pill-sse" id="sseBadge">SSE connecting…</span>
-        <span class="pill" id="runnerBadge">Runner: -</span>
-        <span class="pill" id="policyBadge">Policy: -</span>
-        <button class="btn btn-ghost" id="btnRefreshOpenPrs" type="button">Refresh Open PRs</button>
-        <button class="btn btn-primary" id="btnOpenTrigger" type="button">Trigger Review</button>
-      </div>
-    </header>
-
-    <nav class="section-tabs" aria-label="Workspace sections">
-      <div class="section-tabs-inner">
-        <button class="tab-btn active" id="tabOverview" data-tab="overview" type="button">
-          Overview <span class="tab-sub">Home Workbench</span>
-          <span class="tab-badge" id="tabOverviewBadge">0</span>
-        </button>
-        <button class="tab-btn" id="tabCodeGate" data-tab="code" type="button">
-          Code Gate <span class="tab-sub">PR Reviews</span>
-          <span class="tab-badge" id="tabCodeBadge">0</span>
-        </button>
-        <button class="tab-btn" id="tabReleaseGate" data-tab="release" type="button">
-          Release Gate <span class="tab-sub">Production Approvals</span>
-          <span class="tab-badge tab-badge-prod" id="tabReleaseBadge">0</span>
+        <button class="sb-collapse-btn" id="sbCollapseBtn" type="button" data-i18n-title="nav.collapse" aria-label="Toggle sidebar">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
       </div>
-    </nav>
 
-    <main class="container">
-      <div id="paneOverview" class="tab-pane">
-        <section class="kpi-grid kpi-grid-4" id="ovKpiGrid">
-          <div class="card kpi-card">
-            <div class="kpi-label">Open PRs</div>
-            <div class="kpi-value" id="ovKpiOpenPrs">0</div>
-            <div class="kpi-sub" id="ovKpiOpenSub">Prod 0 · Blocking 0</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="kpi-label">Code Gate Engine</div>
-            <div class="kpi-value" id="ovKpiLive">0 / 0</div>
-            <div class="kpi-sub">Running / Queued</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="kpi-label">Release Gate Activity</div>
-            <div class="kpi-value" id="ovKpiRelease">0 / 0</div>
-            <div class="kpi-sub">Active pipelines / Prod PRs</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="kpi-label">Closed-Loop Health</div>
-            <div class="kpi-value" id="ovKpiHealth">0 / 0 / 0</div>
-            <div class="kpi-sub">Verified / Warn / Failed</div>
-          </div>
-        </section>
+      <nav class="sb-nav" aria-label="Workspace">
+        <div class="sb-section-lbl" data-i18n="sec.overview">Overview</div>
+        <button class="nav-item active" data-view="home" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="nav-label" data-i18n="nav.home">Workspace Home</span>
+          <span class="nav-badge" id="navHomeBadge">0</span>
+        </button>
 
-        <section class="card">
-          <div class="card-head">
-            <div>
-              <h2>Action Required</h2>
-              <span class="muted">Prioritized across production PRs, post-deploy drift alerts, and blocking code reviews</span>
-            </div>
-            <span class="badge b-muted" id="ovActionBadge">0 items</span>
-          </div>
-          <div id="ovActionList" class="ov-action-list"></div>
-        </section>
+        <div class="sb-section-lbl" data-i18n="sec.code">Code Gate</div>
+        <button class="nav-item" data-view="inbox" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 13h4l2 2h4l2-2h4"/></svg>
+          <span class="nav-label" data-i18n="nav.inbox">Review Inbox</span>
+          <span class="nav-badge" id="navInboxBadge">0</span>
+        </button>
+        <button class="nav-item" data-view="live" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          <span class="nav-label" data-i18n="nav.live">Live Monitor</span>
+          <span class="nav-badge live-dot-badge" id="navLiveBadge"><span class="pulse-dot"></span><span id="navLiveText">Idle</span></span>
+        </button>
+        <button class="nav-item" data-view="insights" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 19h16"/><path d="M7 15v-4M12 15V7M17 15v-6"/></svg>
+          <span class="nav-label" data-i18n="nav.insights">Insights</span>
+        </button>
+        <button class="nav-item" data-view="ledger" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>
+          <span class="nav-label" data-i18n="nav.ledger">Review Ledger</span>
+          <span class="nav-badge" id="navLedgerBadge">0</span>
+        </button>
 
-        <section class="split-grid ov-dual-grid">
-          <div class="card">
-            <div class="card-head">
-              <h2>Code Gate Feed</h2>
-              <button class="btn btn-ghost btn-sm" id="ovGoCodeBtn" type="button">Open Code Gate →</button>
-            </div>
-            <div id="ovCodeFeed" class="ov-feed-list"></div>
-          </div>
-          <div class="card">
-            <div class="card-head">
-              <h2>Release Gate &amp; 6-Stage Runs</h2>
-              <button class="btn btn-ghost btn-sm" id="ovGoReleaseBtn" type="button">Open Release Gate →</button>
-            </div>
-            <div id="ovReleaseFeed" class="ov-feed-list"></div>
-          </div>
-        </section>
-      </div>
+        <div class="sb-section-lbl" data-i18n="sec.release">Release Gate</div>
+        <button class="nav-item" data-view="release" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 3l8 4v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span class="nav-label" data-i18n="nav.release">Release Gate</span>
+          <span class="nav-badge nav-badge-prod" id="navReleaseBadge">0</span>
+        </button>
+      </nav>
 
-      <div id="paneCodeGate" class="tab-pane" hidden>
-      <!-- Live Mission Control -->
-      <section class="card live-card" id="liveSection">
-        <div class="card-head">
-          <h2>Live Mission Control</h2>
-          <span class="muted" id="lastUpdateText">Waiting for data…</span>
-        </div>
-        <div id="liveBody"></div>
-      </section>
+      <div class="sb-footer">
+        <button class="sb-trigger-btn" id="openTriggerBtn" type="button">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span class="sb-trigger-text" data-i18n="btn.trigger">Trigger Review</span>
+        </button>
 
-      <!-- KPI Cards -->
-      <section class="kpi-grid" id="kpiGrid">
-        <div class="card kpi-card">
-          <div class="kpi-label">Total Reviews</div>
-          <div class="kpi-value" id="kpiTotalRuns">0</div>
-          <div class="kpi-sub" id="kpiRunsBreakdown">Live 0 · Dry-run 0</div>
-        </div>
-        <div class="card kpi-card">
-          <div class="kpi-label">Success Rate</div>
-          <div class="kpi-value" id="kpiSuccessRate">-</div>
-          <div class="kpi-sub" id="kpiSuccessSub">Completed 0 · Failed 0</div>
-        </div>
-        <div class="card kpi-card">
-          <div class="kpi-label">Avg / P90 Duration</div>
-          <div class="kpi-value" id="kpiAvgDuration">-</div>
-          <div class="kpi-sub" id="kpiP90Duration">P90: -</div>
-        </div>
-        <div class="card kpi-card">
-          <div class="kpi-label">Total Findings</div>
-          <div class="kpi-value" id="kpiTotalIssues">0</div>
-          <div class="kpi-sub" id="kpiIssuesBreakdown">B:0 H:0 M:0 L:0</div>
-        </div>
-        <div class="card kpi-card kpi-verdict">
-          <div class="kpi-label">Verdict Distribution</div>
-          <div class="verdict-bar" id="verdictBar"></div>
-          <div class="kpi-sub" id="verdictLegend">APPROVE 0 · COMMENT 0 · REQ_CHG 0</div>
-        </div>
-      </section>
-
-      <!-- Trend + Repo Breakdown -->
-      <section class="split-grid">
-        <div class="card">
-          <div class="card-head">
-            <h2>14-Day Review &amp; Risk Trend</h2>
-            <span class="legend">
-              <i class="lg lg-runs"></i>Reviews
-              <i class="lg lg-risks"></i>Blocker/High hits
+        <div class="sb-status-wrap" id="policyWrap">
+          <button class="sb-status-card" id="policyToggleBtn" type="button" aria-expanded="false">
+            <span class="pulse-dot" id="sseDot" style="color:var(--amber);"></span>
+            <span class="sb-status-text">
+              <span class="sb-status-top" id="sseStatusText">Connecting…</span>
+              <span class="sb-status-sub" id="modelSubtitle">—</span>
             </span>
-          </div>
-          <div class="chart-wrap" id="trendChart"></div>
-        </div>
-        <div class="card">
-          <div class="card-head">
-            <h2>Repository Breakdown</h2>
-            <span class="muted" id="repoCountText">0 repositories</span>
-          </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Repository</th>
-                  <th>Runs</th>
-                  <th>Avg Time</th>
-                  <th>B/H/M/L</th>
-                  <th>Last Run</th>
-                </tr>
-              </thead>
-              <tbody id="repoStatsBody"></tbody>
-            </table>
+          </button>
+          <div class="sb-popover" id="policyPopover" role="tooltip">
+            <div style="font-size:12px;font-weight:700;display:flex;justify-content:space-between;align-items:center;">
+              <span data-i18n="pop.title">Runner &amp; Policy</span>
+              <span class="badge badge-green" id="popHealthBadge">OK</span>
+            </div>
+            <div class="pop-grid" id="popGrid"></div>
           </div>
         </div>
-      </section>
 
-      <!-- Open PRs -->
-      <section class="card">
-        <div class="card-head">
-          <h2 id="openPrsHeading">Open PRs</h2>
-          <span class="muted" id="openPrCountText">Loading…</span>
+        <div class="sb-ctrl-row">
+          <button class="sb-ctrl-btn" id="sbLangToggle" type="button" data-i18n-title="nav.langTitle">
+            <svg class="icon icon-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            <span class="sb-ctrl-label" id="sbLangText">中文</span>
+          </button>
+          <button class="sb-ctrl-btn" id="sbThemeToggle" type="button" data-i18n-title="nav.themeTitle">
+            <svg class="icon icon-xs" id="sbThemeIcon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+            <span class="sb-ctrl-label" id="sbThemeText">Dark</span>
+          </button>
         </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>PR</th>
-                <th>Title</th>
-                <th>Branches</th>
-                <th>Head SHA</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="openPrsBody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- History Table -->
-      <section class="card">
-        <div class="card-head">
-          <h2>Review History</h2>
-          <div class="filters">
-            <select id="filterRepo">
-              <option value="">All repositories</option>
-            </select>
-            <select id="filterVerdict">
-              <option value="">All verdicts</option>
-              <option value="APPROVE">APPROVE</option>
-              <option value="COMMENT">COMMENT</option>
-              <option value="REQUEST_CHANGES">REQUEST_CHANGES</option>
-              <option value="FAILED">FAILED</option>
-            </select>
-          </div>
-        </div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>PR</th>
-                <th>SHA</th>
-                <th>Source / Mode</th>
-                <th>Verdict</th>
-                <th>Findings (B/H/M/L)</th>
-                <th>Duration</th>
-                <th>Comment / Alert</th>
-                <th>Report</th>
-              </tr>
-            </thead>
-            <tbody id="historyBody"></tbody>
-          </table>
-        </div>
-      </section>
       </div>
+    </aside>
 
-      <div id="paneReleaseGate" class="tab-pane" hidden>
-        <section class="release-guard-banner">
+    <!-- Main Area -->
+    <main class="main-area">
+      <!-- VIEW 1: Workspace Home -->
+      <section class="view-pane view-scroll active" id="view-home" aria-label="Workspace Home">
+        <div class="view-inner">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h1 class="m-0 text-xl font-bold tracking-tight" data-i18n="home.title">Review Gate Workbench</h1>
+              <div style="font-size:12.5px;color:var(--text-tertiary);margin-top:3px;" data-i18n="home.subtitle">Unified command center for AI PR reviews (Code Gate) and 6-stage production rollouts (Release Gate)</div>
+            </div>
+            <div class="home-quick-bar">
+              <button class="btn btn-secondary btn-sm" id="homeRefreshBtn" type="button" data-i18n="btn.refresh">Refresh</button>
+              <button class="btn btn-secondary btn-sm" id="homeTriggerBtn" type="button" data-i18n="btn.trigger">Trigger Review</button>
+              <button class="btn btn-primary btn-sm" id="homeGoReleaseBtn" type="button" data-i18n="home.goRelease">Open Release Gate</button>
+            </div>
+          </div>
+
+          <div class="rg-kpi-grid" id="homeKpiGrid"></div>
+
+          <div class="card" style="padding:18px 20px;">
+            <div class="card-head">
+              <div>
+                <div class="card-title" data-i18n="home.actionTitle">Action Required</div>
+                <div class="card-sub" data-i18n="home.actionSub">Prioritized across production PRs, post-deploy drift alerts, and blocking code reviews</div>
+              </div>
+              <span class="badge badge-gray tnum" id="homeActionBadge">0</span>
+            </div>
+            <div id="homeActionList" class="flex flex-col gap-2"></div>
+          </div>
+
+          <div class="home-dual-grid">
+            <div class="card" style="padding:18px 20px;">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="home.codeFeedTitle">Code Gate Activity</div>
+                  <div class="card-sub" data-i18n="home.codeFeedSub">In-flight reviews and recent completed PR reports</div>
+                </div>
+                <button class="btn btn-sm btn-subtle" id="homeGoInboxBtn" type="button" data-i18n="home.openInbox">Open Inbox →</button>
+              </div>
+              <div id="homeCodeFeed" class="flex flex-col gap-2"></div>
+            </div>
+
+            <div class="card" style="padding:18px 20px;">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="home.releaseFeedTitle">Release Gate &amp; 6-Stage Runs</div>
+                  <div class="card-sub" data-i18n="home.releaseFeedSub">Protected production rules and closed-loop rollouts</div>
+                </div>
+                <button class="btn btn-sm btn-subtle" id="homeGoReleaseLinkBtn" type="button" data-i18n="home.openRelease">Release Gate →</button>
+              </div>
+              <div id="homeReleaseFeed" class="flex flex-col gap-2"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: Master-Detail Review Inbox -->
+      <section class="view-pane" id="view-inbox" aria-label="Review Inbox">
+        <div class="inbox-list-pane">
+          <div class="inbox-list-head">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="font-size:15px;font-weight:750;" id="inboxHeadTitle" data-i18n="nav.inbox">Review Inbox</div>
+              <button class="btn btn-sm btn-subtle" id="refreshPrBtn" type="button" data-i18n="btn.refresh">Refresh</button>
+            </div>
+            <div class="inbox-watch-strip">
+              <span style="display:inline-flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span id="watchModeLabel" data-i18n="inbox.watching">Live SSE stream active</span></span>
+              <span class="tnum" id="watchSyncTime" style="opacity:.85;">--:--</span>
+            </div>
+            <div class="inbox-live-card" id="inboxLiveCard" role="button" tabindex="0">
+              <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.6px;font-weight:660;">
+                <span style="color:var(--brand);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="miniLivePr">—</span>
+                <span class="tnum" id="miniLiveTimer">00:00</span>
+              </div>
+              <div id="miniLiveStage" style="font-size:11px;color:var(--text-secondary);">—</div>
+              <div class="live-mini-bar"><div class="live-mini-fill" id="miniLiveFill" style="width:0%;"></div></div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <div class="search-box">
+                <svg class="icon icon-xs" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input class="search-input" id="inboxSearch" type="text" data-i18n-placeholder="inbox.searchPh" placeholder="Search PR, title, branch…" />
+              </div>
+              <select class="select-ctrl" id="inboxRepoSelect" aria-label="Filter repository">
+                <option value="all" data-i18n="filter.allRepos">All repos</option>
+              </select>
+            </div>
+            <div class="seg" id="inboxIntentSeg" style="width:100%;display:grid;grid-template-columns:repeat(4,1fr);">
+              <button class="seg-btn active" data-intent="all" type="button" data-i18n="inbox.all">All</button>
+              <button class="seg-btn" data-intent="fix" type="button" data-i18n="inbox.fix">Needs Fix</button>
+              <button class="seg-btn" data-intent="pending" type="button" data-i18n="inbox.pending">Pending</button>
+              <button class="seg-btn" data-intent="ok" type="button" data-i18n="inbox.ok">Ready</button>
+            </div>
+          </div>
+          <div class="pr-queue-scroll" id="prQueueList"></div>
+        </div>
+
+        <div class="workbench-pane">
+          <div class="wb-header" id="wbHeader"></div>
+          <div class="wb-body" id="wbBody"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Live Mission Control -->
+      <section class="view-pane view-scroll" id="view-live" aria-label="Live Monitor">
+        <div class="view-inner">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h1 class="m-0 text-xl font-bold tracking-tight" data-i18n="live.title">Live Mission Control</h1>
+              <div style="font-size:12.5px;color:var(--text-tertiary);margin-top:3px;" data-i18n="live.subtitle">6-stage SSE streaming progress, elapsed budget, and active review queue</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="tnum" id="liveSyncMeta" style="font-size:11.5px;color:var(--text-tertiary);">—</span>
+              <button class="btn btn-primary btn-sm" id="liveManualBtn" type="button" data-i18n="btn.trigger">Trigger Review</button>
+            </div>
+          </div>
+
+          <div class="card live-hero" id="liveHeroCard"></div>
+
+          <div class="live-split">
+            <div class="card" style="padding:18px 20px;">
+              <div class="card-head">
+                <div class="card-title" data-i18n="live.queueTitle">Review Queue</div>
+                <span class="badge badge-blue tnum" id="queueCountBadge">0</span>
+              </div>
+              <div id="queueListWrap" class="flex flex-col gap-2"></div>
+            </div>
+
+            <div class="card" style="padding:18px 20px;">
+              <div class="card-head">
+                <div class="card-title" data-i18n="live.policyTitle">Engine Configuration &amp; Guardrails</div>
+                <span class="badge badge-green" id="livePolicyBadge">Healthy</span>
+              </div>
+              <div id="policyKvWrap"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Insights & Repos -->
+      <section class="view-pane view-scroll" id="view-insights" aria-label="Insights">
+        <div class="view-inner">
           <div>
-            <strong>Production Release Gate (Hard-Isolated)</strong>
-            <div class="muted">Read-only pre-flight checks run automatically or on demand. Executing merges or deployments always requires explicit human confirmation of the target environment name.</div>
+            <h1 class="m-0 text-xl font-bold tracking-tight" data-i18n="insights.title">Insights &amp; Repositories</h1>
+            <div style="font-size:12.5px;color:var(--text-tertiary);margin-top:3px;" data-i18n="insights.subtitle">Click any repository card to jump into the Review Inbox filtered to that repo</div>
           </div>
-          <span class="badge b-req" id="releaseTokenBadge" hidden>APPROVAL TOKEN REQUIRED</span>
-        </section>
 
-        <section class="kpi-grid kpi-grid-4">
-          <div class="card kpi-card">
-            <div class="kpi-label">Production Rules</div>
-            <div class="kpi-value" id="rgKpiRules">0</div>
-            <div class="kpi-sub" id="rgKpiPolicyPath">No policy loaded</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="kpi-label">Matched Open Prod PRs</div>
-            <div class="kpi-value" id="rgKpiProdPrs">0</div>
-            <div class="kpi-sub">Flagged as production impact</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="kpi-label">Closed-Loop Health</div>
-            <div class="kpi-value" id="rgKpiHealth">0 / 0 / 0</div>
-            <div class="kpi-sub">Verified / Warn / Failed</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="kpi-label">Audit Ledger</div>
-            <div class="kpi-value" id="rgKpiApprovals">0</div>
-            <div class="kpi-sub">Immutable approval records</div>
-          </div>
-        </section>
+          <div class="kpi-grid" id="kpiGrid"></div>
 
-        <div id="rgPipelineHost"></div>
+          <div class="card" style="padding:18px 20px;">
+            <div class="card-head">
+              <div>
+                <div class="card-title" data-i18n="insights.trendTitle">14-Day Review &amp; Risk Trend</div>
+                <div class="card-sub" data-i18n="insights.trendSub">Total review runs vs. Blocker/High detections</div>
+              </div>
+              <div class="seg">
+                <span class="seg-btn active" style="cursor:default;">14d</span>
+              </div>
+            </div>
+            <div class="chart-shell">
+              <svg id="trendSvg" viewBox="0 0 820 240" width="100%" style="display:block;max-height:260px;" role="img" aria-label="Review trend chart"></svg>
+              <div class="chart-tooltip" id="trendTooltip"></div>
+            </div>
+          </div>
 
-        <section class="card">
-          <div class="card-head">
-            <h2>Production Rules &amp; Pre-flight Readiness</h2>
-            <span class="muted" id="rgRulesStatus">Waiting for policy…</span>
+          <div>
+            <div style="font-size:14px;font-weight:700;margin-bottom:10px;" data-i18n="insights.repoMatrix">Repository Quality Matrix</div>
+            <div class="repo-cards-grid" id="repoHealthGrid"></div>
           </div>
-          <div id="rgRulesContainer" class="rg-rules-grid"></div>
-        </section>
+        </div>
+      </section>
 
-        <section class="card">
-          <div class="card-head">
-            <h2>Release Approval Audit Ledger</h2>
-            <span class="muted">Append-only JSONL history (click any row to inspect 6-stage run)</span>
+      <!-- VIEW 5: Review Ledger -->
+      <section class="view-pane view-scroll" id="view-ledger" aria-label="Review Ledger">
+        <div class="view-inner">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h1 class="m-0 text-xl font-bold tracking-tight" data-i18n="ledger.title">Review Ledger</h1>
+              <div style="font-size:12.5px;color:var(--text-tertiary);margin-top:3px;" data-i18n="ledger.subtitle">Click any row to open the full structured review report inside the Inbox</div>
+            </div>
+            <span class="badge badge-gray tnum" id="ledgerCountBadge">0</span>
           </div>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Rule / Target</th>
-                  <th>Source</th>
-                  <th>Gate</th>
-                  <th>Closed-Loop / Pipeline</th>
-                  <th>Approver</th>
-                  <th>Reason &amp; Detail</th>
-                </tr>
-              </thead>
-              <tbody id="rgAuditBody"></tbody>
-            </table>
+
+          <div class="card" style="overflow:hidden;">
+            <div style="padding:12px 14px;border-bottom:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <div class="search-box" style="max-width:280px;">
+                <svg class="icon icon-xs" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input class="search-input" id="ledgerSearch" type="text" data-i18n-placeholder="ledger.searchPh" placeholder="Search PR, title, SHA…" />
+              </div>
+              <select class="select-ctrl" id="ledgerRepo" aria-label="Repository"><option value="all">All</option></select>
+              <select class="select-ctrl" id="ledgerVerdict" aria-label="Verdict">
+                <option value="all" data-i18n="filter.allVerdicts">All verdicts</option>
+                <option value="APPROVE">APPROVE</option>
+                <option value="COMMENT">COMMENT</option>
+                <option value="REQUEST_CHANGES">REQUEST_CHANGES</option>
+                <option value="OVERRIDE_PASS">OVERRIDE_PASS</option>
+                <option value="FAILED">FAILED</option>
+              </select>
+              <select class="select-ctrl" id="ledgerSort" aria-label="Sort" style="margin-left:auto;">
+                <option value="latest" data-i18n="ledger.sortLatest">Newest first</option>
+                <option value="duration" data-i18n="ledger.sortDuration">Longest duration</option>
+                <option value="findings" data-i18n="ledger.sortFindings">Most findings</option>
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="col.time">Time</th>
+                    <th>PR</th>
+                    <th>SHA</th>
+                    <th data-i18n="col.source">Source</th>
+                    <th data-i18n="col.verdict">Verdict</th>
+                    <th>B / H / M / L</th>
+                    <th style="text-align:right;" data-i18n="col.duration">Duration</th>
+                    <th style="text-align:right;" data-i18n="col.action">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ledgerTbody"></tbody>
+              </table>
+            </div>
+            <div id="ledgerEmpty" class="empty-box" style="display:none;">
+              <div class="empty-title" data-i18n="ledger.emptyTitle">No matching records</div>
+              <button class="btn btn-sm btn-secondary" id="resetLedgerBtn" type="button" data-i18n="btn.resetFilters">Reset Filters</button>
+            </div>
           </div>
-        </section>
-      </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: Production Release Gate -->
+      <section class="view-pane view-scroll" id="view-release" aria-label="Release Gate">
+        <div class="view-inner">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h1 class="m-0 text-xl font-bold tracking-tight" data-i18n="rg.title">Production Release Gate</h1>
+              <div style="font-size:12.5px;color:var(--text-tertiary);margin-top:3px;" data-i18n="rg.subtitle">Hard-isolated 6-stage pipeline: Preflight → Approval → Trigger → Pipeline → Live Verify → Closed Audit</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="rgRefreshBtn" type="button" data-i18n="btn.refresh">Refresh</button>
+          </div>
+
+          <div class="rg-guard-strip">
+            <div style="min-width:0;">
+              <div style="font-weight:700;font-size:13px;color:var(--red);" data-i18n="rg.guardTitle">Hard Production Safety Guardrail</div>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;" data-i18n="rg.guardDesc">Read-only pre-flight checks run automatically or on demand. Executing merges or deployments always requires typing the exact target identifier.</div>
+            </div>
+            <span class="badge badge-red" id="releaseTokenBadge" hidden data-i18n="rg.tokenRequired">APPROVAL TOKEN REQUIRED</span>
+          </div>
+
+          <div class="rg-kpi-grid" id="rgKpiGrid"></div>
+
+          <div id="rgPipelineHost"></div>
+
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+              <div style="font-size:14px;font-weight:700;" data-i18n="rg.rulesTitle">Production Rules &amp; Pre-flight Readiness</div>
+              <span class="badge badge-gray tnum" id="rgRulesCountBadge">0</span>
+            </div>
+            <div class="rg-grid" id="releaseRulesGrid"></div>
+          </div>
+
+          <div class="card" style="overflow:hidden;">
+            <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div>
+                <div class="card-title" data-i18n="rg.auditTitle">Release Approval Audit Ledger</div>
+                <div class="card-sub" data-i18n="rg.auditSub">Append-only JSONL history (click any row to inspect its 6-stage run)</div>
+              </div>
+              <span class="badge badge-gray tnum" id="rgAuditCountBadge">0</span>
+            </div>
+            <div class="table-wrap">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="col.time">Time</th>
+                    <th data-i18n="col.ruleTarget">Rule / Target</th>
+                    <th data-i18n="col.ref">PR / Ref</th>
+                    <th data-i18n="col.gate">Gate</th>
+                    <th data-i18n="col.closed">Closed-Loop / Pipeline</th>
+                    <th data-i18n="col.actor">Approver</th>
+                    <th data-i18n="col.reason">Reason &amp; Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="releaseAuditTbody"></tbody>
+              </table>
+            </div>
+            <div id="rgAuditEmpty" class="empty-box" style="display:none;">
+              <div class="empty-title" data-i18n="rg.auditEmpty">No approval records yet</div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
-  <!-- Report Drawer -->
-  <div class="drawer-backdrop" id="reportBackdrop" hidden></div>
-  <aside class="drawer" id="reportDrawer" hidden aria-label="Review report reader">
-    <div class="drawer-head">
-      <div>
-        <h3 id="drawerTitle">Review Report</h3>
-        <div class="muted" id="drawerSubtitle"></div>
-      </div>
-      <div class="drawer-actions">
-        <a class="btn btn-ghost" id="drawerPrLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Open PR</a>
-        <button class="btn btn-ghost" id="btnCopyMarkdown" type="button">Copy Markdown</button>
-        <button class="btn btn-ghost" id="btnCloseDrawer" type="button">Close</button>
-      </div>
-    </div>
-    <div class="drawer-body markdown-body" id="drawerContent"></div>
-  </aside>
-
-  <!-- Manual Trigger Modal -->
-  <div class="modal-backdrop" id="triggerModal" hidden>
-    <div class="modal">
-      <div class="card-head">
-        <h3>Trigger PR Review</h3>
-        <button class="btn btn-ghost" id="btnCloseTrigger" type="button">✕</button>
-      </div>
-      <form id="triggerForm" class="form-stack">
-        <label>
-          <span>Repository (short name or <code>owner/repo</code>)</span>
-          <input id="triggerRepo" type="text" required placeholder="acme/api-gateway" list="repoSuggestions" />
-          <datalist id="repoSuggestions"></datalist>
-        </label>
-        <label>
-          <span>PR Number</span>
-          <input id="triggerPr" type="number" min="1" required placeholder="42" />
-        </label>
-        <label>
-          <span>Review Mode</span>
-          <select id="triggerMode">
-            <option value="auto">auto (3-tier smart)</option>
-            <option value="incremental">incremental (delta only)</option>
-            <option value="full">full (ignore cache)</option>
-          </select>
-        </label>
-        <label class="checkbox-row">
-          <input id="triggerDryRun" type="checkbox" checked />
-          <span>Dry-run mode (generate report &amp; stream live progress without mutating PR)</span>
-        </label>
-        <div class="form-error" id="triggerError" hidden></div>
-        <div class="modal-actions">
-          <button class="btn btn-ghost" id="btnCancelTrigger" type="button">Cancel</button>
-          <button class="btn btn-primary" type="submit">Queue Review</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
   <!-- Release Approval Modal -->
-  <div class="modal-backdrop" id="releaseModal" hidden>
-    <div class="modal modal-wide">
-      <div class="card-head">
-        <h3 id="rgModalTitle">Approve Production Release</h3>
-        <button class="btn btn-ghost" id="btnCloseRgModal" type="button">✕</button>
-      </div>
-      <div class="rg-danger-box" id="rgModalWarning"></div>
-      <form id="rgApproveForm" class="form-stack">
-        <input id="rgRuleId" type="hidden" />
-        <input id="rgTargetExpected" type="hidden" />
-        <label>
-          <span>Execution Mode</span>
-          <select id="rgModeSelect">
-            <option value="approve_and_execute">Approve &amp; Execute (merge PR / dispatch workflow + track 6-stage loop)</option>
-            <option value="approve_ack">Record Manual Approval Only (no PR merge; tags / manual rollout)</option>
-          </select>
-        </label>
-        <label id="rgPrFieldWrap">
-          <span>PR Number <span class="muted" id="rgPrHint">(required for merge_pr unless dry-run)</span></span>
-          <input id="rgPrNumber" type="number" min="1" placeholder="e.g. 12" />
-        </label>
-        <div class="rg-form-row">
-          <label>
-            <span>Ref / Branch / Tag</span>
-            <input id="rgRef" type="text" placeholder="main" />
-          </label>
-          <label>
-            <span>Approver (Actor)</span>
-            <input id="rgActor" type="text" required placeholder="owner" />
-          </label>
+  <div class="modal-wrap" id="releaseApproveModal" role="dialog" aria-modal="true" aria-labelledby="rgModalTitle">
+    <div class="modal-backdrop" data-close-modal="releaseApproveModal"></div>
+    <div class="modal-card" style="width:min(540px,94vw);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;">
+        <div>
+          <h2 id="rgModalTitle" style="margin:0;font-size:16.5px;font-weight:700;" data-i18n="rg.modalTitle">Approve Production Release</h2>
+          <div style="font-size:12px;color:var(--text-tertiary);margin-top:3px;" id="rgModalSubtitle">—</div>
         </div>
-        <label>
-          <span>Approval / Rejection Reason (required)</span>
-          <input id="rgReason" type="text" required placeholder="Staging smoke verified; approving rollout" />
+        <button class="btn btn-icon btn-subtle" data-close-modal="releaseApproveModal" type="button" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="rg-danger-banner" id="rgModalWarning"></div>
+
+      <form id="rgApproveForm">
+        <input type="hidden" id="rgRuleIdInput" />
+        <input type="hidden" id="rgExpectedTargetInput" />
+
+        <div class="form-field">
+          <label class="form-label" for="rgModeSelect" data-i18n="rg.modeLabel">Execution Mode</label>
+          <select class="form-input" id="rgModeSelect">
+            <option value="approve_and_execute" data-i18n="rg.modeExec">Approve &amp; Execute (merge / dispatch + track 6-stage loop)</option>
+            <option value="approve_ack" data-i18n="rg.modeAck">Record Manual Approval Only (no PR merge; tags / manual rollout)</option>
+          </select>
+        </div>
+
+        <div class="form-field" id="rgPrFieldWrap">
+          <label class="form-label" for="rgPrNumInput">
+            <span data-i18n="rg.prLabel">PR Number</span>
+            <span style="font-weight:400;color:var(--text-tertiary);" id="rgPrHint"></span>
+          </label>
+          <input class="form-input mono" id="rgPrNumInput" type="number" min="1" placeholder="12" />
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="form-field">
+            <label class="form-label" for="rgActorInput" data-i18n="col.actor">Approver</label>
+            <input class="form-input" id="rgActorInput" type="text" required value="owner" />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="rgRefInput" data-i18n="rg.refLabel">Branch / Tag</label>
+            <input class="form-input mono" id="rgRefInput" type="text" placeholder="main" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label class="form-label" for="rgReasonInput" data-i18n="rg.reasonLabel">Approval / Rejection Reason (required)</label>
+          <input class="form-input" id="rgReasonInput" type="text" required placeholder="Staging smoke verified; approving rollout" />
+        </div>
+
+        <div class="form-field">
+          <label class="form-label" for="rgConfirmTargetInput">
+            <span><span data-i18n="rg.confirmPrefix">Type target</span> <code id="rgConfirmLabel"></code> <span data-i18n="rg.confirmSuffix">to unlock</span></span>
+          </label>
+          <input class="form-input mono" id="rgConfirmTargetInput" type="text" autocomplete="off" />
+        </div>
+
+        <div class="form-field" id="rgTokenWrap" hidden>
+          <label class="form-label" for="rgApprovalTokenInput">Release Approval Token</label>
+          <input class="form-input mono" id="rgApprovalTokenInput" type="password" autocomplete="off" />
+        </div>
+
+        <label class="switch-card" id="rgOverrideWrap" for="rgOverrideToggle" style="display:none;border-color:var(--red-border);background:var(--red-soft);">
+          <div style="min-width:0;">
+            <div style="font-size:12.8px;font-weight:700;color:var(--red);" data-i18n="rg.overrideTitle">Explicitly Override NO_GO Gate</div>
+            <div style="font-size:11.3px;color:var(--text-secondary);margin-top:2px;" data-i18n="rg.overrideDesc">Requires reason length &gt;= 10 characters; permanently audited.</div>
+          </div>
+          <span class="ios-switch"><input type="checkbox" id="rgOverrideToggle" /><span class="ios-slider"></span></span>
         </label>
-        <label id="rgConfirmWrap">
-          <span>Type target <code id="rgConfirmLabel">target</code> to confirm execution</span>
-          <input id="rgConfirmTarget" type="text" autocomplete="off" placeholder="exact target name" />
+
+        <label class="switch-card" for="rgDryRunToggle">
+          <div style="min-width:0;">
+            <div style="font-size:12.8px;font-weight:650;" data-i18n="rg.dryRunTitle">Dry-Run Simulation</div>
+            <div style="font-size:11.3px;color:var(--text-tertiary);margin-top:2px;" data-i18n="rg.dryRunDesc">Record audit entry without executing external merge / dispatch.</div>
+          </div>
+          <span class="ios-switch"><input type="checkbox" id="rgDryRunToggle" checked /><span class="ios-slider"></span></span>
         </label>
-        <label id="rgTokenWrap" hidden>
-          <span>Release Approval Token</span>
-          <input id="rgApprovalToken" type="password" autocomplete="off" placeholder="RELEASE_APPROVAL_TOKEN" />
-        </label>
-        <label class="checkbox-row" id="rgOverrideWrap" hidden>
-          <input id="rgOverrideNoGo" type="checkbox" />
-          <span class="ic-b">Explicitly override NO_GO gate decision (requires reason &gt;= 10 chars)</span>
-        </label>
-        <label class="checkbox-row">
-          <input id="rgDryRun" type="checkbox" checked />
-          <span>Dry-run mode (write audit entry without calling merge / dispatch API)</span>
-        </label>
+
         <div class="form-error" id="rgModalError" hidden></div>
-        <div class="modal-actions">
-          <button class="btn btn-ghost" id="btnCancelRgModal" type="button">Cancel</button>
-          <button class="btn btn-warn" id="btnRejectRelease" type="button">Reject</button>
-          <button class="btn btn-danger" id="btnConfirmRelease" type="submit">Confirm Release</button>
+
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+          <button class="btn btn-secondary" data-close-modal="releaseApproveModal" type="button" data-i18n="btn.cancel">Cancel</button>
+          <button class="btn btn-secondary" id="rgRejectBtn" type="button" style="color:var(--amber);" data-i18n="rg.reject">Reject</button>
+          <button class="btn btn-danger" id="rgConfirmBtn" type="submit" disabled data-i18n="rg.confirm">Confirm Execute</button>
         </div>
       </form>
     </div>
   </div>
+
+  <!-- Trigger PR Review Modal -->
+  <div class="modal-wrap" id="triggerModal" role="dialog" aria-modal="true" aria-labelledby="triggerTitle">
+    <div class="modal-backdrop" data-close-modal="triggerModal"></div>
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;">
+        <div>
+          <h2 id="triggerTitle" style="margin:0;font-size:16.5px;font-weight:700;" data-i18n="trig.title">Trigger PR Review</h2>
+          <div style="font-size:12px;color:var(--text-tertiary);margin-top:3px;" data-i18n="trig.subtitle">Streams live 6-stage SSE progress inside Live Mission Control</div>
+        </div>
+        <button class="btn btn-icon btn-subtle" data-close-modal="triggerModal" type="button" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <form id="triggerForm">
+        <div class="form-field">
+          <div class="form-label"><span data-i18n="trig.quickRepos">Quick Select Repository</span></div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;" id="modalRepoChips"></div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1.5fr 0.85fr;gap:10px;">
+          <div class="form-field">
+            <label class="form-label" for="modalRepoInput" data-i18n="trig.repo">Repository</label>
+            <input class="form-input mono" id="modalRepoInput" type="text" required placeholder="acme/api-gateway" />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="modalPrInput" data-i18n="rg.prLabel">PR Number</label>
+            <input class="form-input mono" id="modalPrInput" type="number" min="1" required placeholder="42" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label class="form-label" for="modalModeSelect" data-i18n="trig.mode">Review Strategy</label>
+          <select class="form-input" id="modalModeSelect">
+            <option value="auto" data-i18n="trig.modeAuto">auto (3-tier smart)</option>
+            <option value="incremental" data-i18n="trig.modeInc">incremental (delta only)</option>
+            <option value="full" data-i18n="trig.modeFull">full (ignore cache)</option>
+          </select>
+        </div>
+
+        <label class="switch-card" for="modalDryToggle">
+          <div style="min-width:0;">
+            <div style="font-size:12.8px;font-weight:650;" data-i18n="trig.dryTitle">Dry-Run Mode</div>
+            <div style="font-size:11.3px;color:var(--text-tertiary);margin-top:2px;" data-i18n="trig.dryDesc">Generate report &amp; stream live progress without mutating the PR.</div>
+          </div>
+          <span class="ios-switch"><input type="checkbox" id="modalDryToggle" checked /><span class="ios-slider"></span></span>
+        </label>
+
+        <div class="form-error" id="modalError" hidden></div>
+
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-secondary" data-close-modal="triggerModal" type="button" data-i18n="btn.cancel">Cancel</button>
+          <button class="btn btn-primary" id="modalSubmitBtn" type="submit" data-i18n="trig.submit">Queue Review</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>
 </body>

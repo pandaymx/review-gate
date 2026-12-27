@@ -13,7 +13,9 @@
   },
   "dependencies": {},
   "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
     "@types/node": "^22.0.0",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.8.0"
   },
   "scripts": {
@@ -21,6 +23,7 @@
     "demo": "bun run bin/review-gate.ts demo",
     "cli": "bun run bin/review-gate.ts",
     "sync:assets": "bun run scripts/embed-assets.ts",
+    "build:css": "bunx @tailwindcss/cli -i ./src/ui/styles.input.css -o ./public/styles.css --minify",
     "build:pages": "bun run scripts/build-pages.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test",
