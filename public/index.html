@@ -551,6 +551,32 @@
     </div>
   </div>
 
+  <!-- Job Log Viewer Modal -->
+  <div class="modal-wrap" id="jobLogModal" role="dialog" aria-modal="true" aria-labelledby="jobLogTitle">
+    <div class="modal-backdrop" data-close-modal="jobLogModal"></div>
+    <div class="modal-card" style="width:min(880px,95vw);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;">
+        <div style="min-width:0;">
+          <h2 id="jobLogTitle" style="margin:0;font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap;" data-i18n="rg.logTitle">Job Log</h2>
+          <div style="font-size:11.6px;color:var(--text-tertiary);margin-top:3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;" id="jobLogMeta">—</div>
+        </div>
+        <button class="btn btn-icon btn-subtle" data-close-modal="jobLogModal" type="button" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;" id="jobLogBadges"></div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-secondary" id="jobLogJumpErrBtn" type="button" hidden data-i18n="rg.jumpError">Jump to Error</button>
+          <button class="btn btn-sm btn-secondary" id="jobLogCopyBtn" type="button" data-i18n="btn.copy">Copy</button>
+          <a class="btn btn-sm btn-secondary" id="jobLogExtLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Open ↗</a>
+        </div>
+      </div>
+      <div class="job-log-note" id="jobLogNote" hidden></div>
+      <div class="job-log-viewer" id="jobLogBody"></div>
+    </div>
+  </div>
+
   <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>

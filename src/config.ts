@@ -70,6 +70,7 @@ function normalizeGitProvider(raw: string): GitProviderType {
   const lower = raw.trim().toLowerCase();
   if (lower === 'gitea') return 'gitea';
   if (lower === 'gitlab') return 'gitlab';
+  if (lower === 'github') return 'github';
   return 'forgejo';
 }
 
@@ -117,10 +118,26 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
   }
 
   const gitProvider = options.overrides?.gitProvider ?? normalizeGitProvider(get('GIT_PROVIDER', 'forgejo'));
-  const gitBaseUrl = stripTrailingSlashes(get('GIT_BASE_URL', get('FORGEJO_BASE_URL', 'http://127.0.0.1:3000')));
-  const gitPublicBaseUrl = stripTrailingSlashes(get('GIT_PUBLIC_BASE_URL', get('FORGEJO_PUBLIC_BASE_URL', gitBaseUrl)));
-  const gitToken = get('GIT_TOKEN', get('FORGEJO_TOKEN', ''));
-  const gitOrg = get('GIT_ORG', get('FORGEJO_ORG', 'acme'));
+  const defaultBaseUrl = gitProvider === 'github' ? 'https://api.github.com' : 'http://127.0.0.1:3000';
+  const gitBaseUrl = stripTrailingSlashes(get('GIT_BASE_URL', get('FORGEJO_BASE_URL', defaultBaseUrl)));
+  const defaultPublicBaseUrl = gitProvider === 'github' && gitBaseUrl === 'https://api.github.com'
+    ? 'https://github.com'
+    : gitBaseUrl;
+  const gitPublicBaseUrl = stripTrailingSlashes(
+    get('GIT_PUBLIC_BASE_URL', get('FORGEJO_PUBLIC_BASE_URL', defaultPublicBaseUrl)),
+  );
+  const gitToken = get(
+    'GIT_TOKEN',
+    gitProvider === 'github' ? get('GITHUB_TOKEN', get('FORGEJO_TOKEN', '')) : get('FORGEJO_TOKEN', ''),
+  );
+  const gitOrg = get(
+    'GIT_ORG',
+    gitProvider === 'github'
+      ? get('GITHUB_REPOSITORY_OWNER', get('FORGEJO_ORG', 'acme'))
+      : get('FORGEJO_ORG', 'acme'),
+  );
+  const rawPollInterval = parseIntOr(get('POLL_INTERVAL_SECONDS', '0'), 0);
+  const pollIntervalSeconds = rawPollInterval > 0 ? Math.max(15, rawPollInterval) : 0;
 
   const explicitPolicyPath = get('RELEASE_POLICY_FILE', '');
   const autoPolicyPath = path.join(cwd, 'release-gate.json');
@@ -171,6 +188,7 @@ export function loadConfig(options: LoadConfigOptions = {}): ReviewGateConfig {
     autoRequestChanges: parseBool(get('AUTO_REQUEST_CHANGES', 'true'), true),
     autoCommitStatus: parseBool(get('AUTO_COMMIT_STATUS', 'true'), true),
     reviewDraftPrs: parseBool(get('REVIEW_DRAFT_PRS', 'false'), false),
+    pollIntervalSeconds,
 
     runnerType,
     runnerTimeoutSeconds: Math.max(30, parseIntOr(get('RUNNER_TIMEOUT_SECONDS', '600'), 600)),

@@ -134,6 +134,11 @@ const I18N = {
     'rg.jobsTitle': 'Pipeline Jobs',
     'rg.verifyTitle': 'Post-Deploy Live Probes',
     'rg.eventsTitle': 'Live Event Timeline',
+    'rg.viewLog': 'View Log',
+    'rg.logTitle': 'Job Log',
+    'rg.jumpError': 'Jump to Error',
+    'rg.logUnavailable': 'Log unavailable for this job.',
+    'rg.stepsLabel': 'Steps',
     'rg.modalTitle': 'Approve Production Release',
     'rg.modeLabel': 'Execution Mode',
     'rg.modeExec': 'Approve & Execute (merge / dispatch + track 6-stage loop)',
@@ -281,6 +286,11 @@ const I18N = {
     'rg.jobsTitle': '部署流水线 Jobs',
     'rg.verifyTitle': '发布后线上验活探针',
     'rg.eventsTitle': '实时执行事件流',
+    'rg.viewLog': '查看日志',
+    'rg.logTitle': 'Job 日志',
+    'rg.jumpError': '跳转到错误',
+    'rg.logUnavailable': '当前 Job 暂无可内嵌展示的日志。',
+    'rg.stepsLabel': '步骤',
     'rg.modalTitle': '审批生产发布',
     'rg.modeLabel': '执行模式',
     'rg.modeExec': '审批并执行（合并 PR / 触发部署并追踪 6 阶段闭环）',
@@ -1340,7 +1350,35 @@ function renderReleasePipeline(rg) {
 
   const jobs = selected.jobs || [];
   const jobsHtml = jobs.length
-    ? jobs.map((j) => `<div class="rg-job-row"><div><strong>${esc(j.name)}</strong><div style="font-size:11px;color:var(--text-tertiary);"><code>${esc(j.workflowId)}</code> · #${esc(j.runNumber)} · ${esc(fmtDur(j.durationMs))}</div></div>${stageBadge(j.status === 'success' ? 'pass' : (j.status === 'failure' || j.status === 'failed' ? 'fail' : (j.status === 'running' ? 'running' : 'skipped')))}</div>`).join('')
+    ? jobs.map((j) => {
+        const steps = Array.isArray(j.steps) ? j.steps : [];
+        const stepsHtml = steps.length
+          ? `<div class="rg-step-pills">${steps.map((st) => {
+              const sCls = st.status === 'completed'
+                ? (st.conclusion === 'success' ? 'is-ok' : (st.conclusion === 'skipped' ? 'is-skip' : 'is-fail'))
+                : (st.status === 'in_progress' ? 'is-run' : '');
+              const icon = st.status === 'completed'
+                ? (st.conclusion === 'success' ? '✓' : (st.conclusion === 'skipped' ? '–' : '✗'))
+                : (st.status === 'in_progress' ? '●' : '○');
+              return `<span class="rg-step-pill ${sCls}" title="${esc(st.name)} (${esc(st.conclusion || st.status)})">${icon} ${esc(st.name)}</span>`;
+            }).join('')}</div>`
+          : '';
+        const jobHref = safeHref(j.url);
+        const stNorm = j.status === 'success' ? 'pass'
+          : (j.status === 'failure' || j.status === 'failed' || j.status === 'cancelled' || j.status === 'timed_out' ? 'fail'
+            : (j.status === 'running' || j.status === 'in_progress' || j.status === 'queued' ? 'running' : 'skipped'));
+        return `<div class="rg-job-row" style="flex-direction:column;align-items:stretch;gap:7px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="min-width:0;"><strong>${esc(j.name)}</strong><div style="font-size:11px;color:var(--text-tertiary);"><code>${esc(j.workflowId)}</code> · #${esc(j.runNumber)} · ${esc(fmtDur(j.durationMs))}</div></div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${stageBadge(stNorm)}
+              <button class="btn btn-sm btn-subtle" type="button" data-rg-job-log="${esc(j.id)}" data-rg-job-run="${esc(selected.approvalId)}" data-rg-job-name="${esc(j.name)}">${t('rg.viewLog')}</button>
+              ${jobHref ? `<a class="btn btn-sm btn-subtle" href="${esc(jobHref)}" target="_blank" rel="noopener noreferrer">↗</a>` : ''}
+            </div>
+          </div>
+          ${stepsHtml}
+        </div>`;
+      }).join('')
     : `<div style="font-size:12px;color:var(--text-tertiary);">—</div>`;
 
   const verifies = selected.verifyResults || [];
@@ -1381,6 +1419,9 @@ function renderReleasePipeline(rg) {
   $$('[data-rg-select-run]', host).forEach((b) => b.addEventListener('click', () => {
     state.selectedReleaseRunId = b.dataset.rgSelectRun;
     renderReleasePipeline(rg);
+  }));
+  $$('[data-rg-job-log]', host).forEach((b) => b.addEventListener('click', () => {
+    openJobLogModal(b.dataset.rgJobRun, b.dataset.rgJobLog, b.dataset.rgJobName);
   }));
   const syncBtn = $('[data-rg-sync]', host);
   if (syncBtn) syncBtn.addEventListener('click', async () => {
@@ -1426,8 +1467,10 @@ function renderReleaseView() {
     const mPr = prodPrs.find((p) => p.production_impact?.ruleId === rule.id) || null;
     const lastRun = (rg.runs || []).find((r) => r.ruleId === rule.id) || null;
     const baseForgejo = (state.dashboard?.service?.forgejoPublicBaseUrl || '').replace(/\/+$/, '');
+    const gitProvider = state.dashboard?.service?.gitProvider || 'forgejo';
+    const compareSeg = gitProvider === 'gitlab' ? '/-/compare/' : '/compare/';
     const compareUrl = rule.sourceBranch && rule.branch && baseForgejo
-      ? `${baseForgejo}/${rule.repo}/compare/${encodeURIComponent(rule.branch)}...${encodeURIComponent(rule.sourceBranch)}`
+      ? `${baseForgejo}/${rule.repo}${compareSeg}${encodeURIComponent(rule.branch)}...${encodeURIComponent(rule.sourceBranch)}`
       : '';
     const prStrip = mPr
       ? `<div class="rg-pr-strip"><span>PR: <strong>${esc(shortRepo(mPr.repo))}#${esc(mPr.number)}</strong> ${esc(mPr.title || '')}</span></div>`
@@ -1505,6 +1548,72 @@ function renderReleaseView() {
     </tr>`;
   }).join('');
   $$('[data-audit-run]', tbody).forEach((tr) => tr.addEventListener('click', () => focusReleaseRun(tr.dataset.auditRun)));
+}
+
+function renderJobLogLines(excerpt, errorLineSet) {
+  if (!excerpt) return `<div style="padding:18px;color:#94a3b8;font-size:12px;">${t('rg.logUnavailable')}</div>`;
+  const lines = String(excerpt).split(/\r?\n/);
+  return lines.map((line, i) => {
+    const lineNo = i + 1;
+    let cls = '';
+    if (errorLineSet.has(lineNo) || line.includes('##[error]')) cls = 'is-err';
+    else if (line.includes('##[warning]')) cls = 'is-warn';
+    else if (line.includes('##[group]') || line.includes('##[endgroup]')) cls = 'is-group';
+    return `<div class="job-log-line ${cls}" data-log-line="${lineNo}"><span class="job-log-ln">${lineNo}</span><span class="job-log-txt">${esc(line)}</span></div>`;
+  }).join('');
+}
+
+async function openJobLogModal(approvalId, jobId, jobName) {
+  const modal = $('#jobLogModal');
+  const body = $('#jobLogBody');
+  const noteEl = $('#jobLogNote');
+  const metaEl = $('#jobLogMeta');
+  const badgesEl = $('#jobLogBadges');
+  const jumpBtn = $('#jobLogJumpErrBtn');
+  const copyBtn = $('#jobLogCopyBtn');
+  const extLink = $('#jobLogExtLink');
+  if (!modal) return;
+
+  $('#jobLogTitle').textContent = `${t('rg.logTitle')}: ${jobName || `#${jobId}`}`;
+  metaEl.textContent = `${approvalId} · Job #${jobId}`;
+  badgesEl.innerHTML = '';
+  noteEl.hidden = true;
+  jumpBtn.hidden = true;
+  extLink.hidden = true;
+  copyBtn.dataset.copy = '';
+  body.innerHTML = '<div style="padding:18px;color:#94a3b8;font-size:12px;">Loading log…</div>';
+  modal.classList.add('open');
+
+  try {
+    const resp = await fetch(`/api/v1/release/runs/${encodeURIComponent(approvalId)}/jobs/${encodeURIComponent(jobId)}/log`);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    const errLines = Array.isArray(data.errorLines) ? data.errorLines : [];
+    const errSet = new Set(errLines);
+    metaEl.textContent = `${data.provider || 'git'} · Job #${data.jobId} · ${data.totalLines || 0} lines${data.truncated ? ' (truncated)' : ''}`;
+    const stNorm = data.status === 'success' ? 'pass' : (data.status === 'failure' || data.status === 'failed' ? 'fail' : 'skipped');
+    badgesEl.innerHTML = `${stageBadge(stNorm)}${errLines.length ? `<span class="badge badge-red tnum">${errLines.length} error line(s)</span>` : ''}${data.truncated ? '<span class="badge badge-amber">truncated</span>' : ''}`;
+    const href = safeHref(data.htmlUrl);
+    if (href) { extLink.href = href; extLink.hidden = false; }
+    if (data.note) { noteEl.textContent = data.note; noteEl.hidden = false; }
+    if (data.available && data.excerpt) {
+      copyBtn.dataset.copy = data.excerpt;
+      body.innerHTML = renderJobLogLines(data.excerpt, errSet);
+      if (errLines.length > 0) {
+        jumpBtn.hidden = false;
+        jumpBtn.onclick = () => {
+          const target = $(`[data-log-line="${errLines[0]}"]`, body);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+      }
+    } else {
+      body.innerHTML = `<div style="padding:18px;color:#94a3b8;font-size:12px;">${esc(data.note || t('rg.logUnavailable'))}</div>`;
+    }
+  } catch (err) {
+    noteEl.textContent = err.message;
+    noteEl.hidden = false;
+    body.innerHTML = `<div style="padding:18px;color:#fda4af;font-size:12px;">${esc(err.message)}</div>`;
+  }
 }
 
 function focusReleaseRun(approvalId) {

@@ -243,7 +243,9 @@ export function linkifyCodeLocations(
       const label = endLine ? `${filePath}:${startLine}-${endLine}` : `${filePath}:${startLine}`;
       const fileUrl = provider === 'gitlab'
         ? `${base}/${repo}/-/blob/${sha}/${filePath}${anchor}`
-        : `${base}/${repo}/src/commit/${sha}/${filePath}${anchor}`;
+        : provider === 'github'
+          ? `${base}/${repo}/blob/${sha}/${filePath}${anchor}`
+          : `${base}/${repo}/src/commit/${sha}/${filePath}${anchor}`;
       return `[\`${label}\`](${fileUrl})`;
     });
   }).join('');
@@ -371,7 +373,9 @@ export function formatVisualPrComment({
   const commitUrl = base
     ? (provider === 'gitlab'
       ? (headSha ? `${base}/${fullRepo}/-/commit/${headSha}` : `${base}/${fullRepo}/-/merge_requests/${prNumber}`)
-      : (headSha ? `${base}/${fullRepo}/commit/${headSha}` : `${base}/${fullRepo}/pulls/${prNumber}`))
+      : provider === 'github'
+        ? (headSha ? `${base}/${fullRepo}/commit/${headSha}` : `${base}/${fullRepo}/pull/${prNumber}`)
+        : (headSha ? `${base}/${fullRepo}/commit/${headSha}` : `${base}/${fullRepo}/pulls/${prNumber}`))
     : '';
   const commitRef = commitUrl ? `[\`${shortSha}\`](${commitUrl})` : `\`${shortSha}\``;
   const meter = computeRiskMeter({ blocker, high, medium, low });

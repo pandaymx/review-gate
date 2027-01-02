@@ -6,6 +6,14 @@ import https from 'node:https';
 import path from 'node:path';
 import { HttpStatusError, forgejoApi, getRepoShortName, normalizeRepo, splitRepo } from './forgejo.ts';
 import {
+  dispatchGitHubWorkflow,
+  fetchGitHubJobLog,
+  fetchGitHubPipelineStatus,
+  listGitHubOpenIssues,
+  listGitHubPrFiles,
+  mergeGitHubPr,
+} from './providers/github.ts';
+import {
   dispatchGitLabPipeline,
   fetchGitLabPipelineStatus,
   listGitLabMrFiles,
@@ -27,6 +35,7 @@ import type {
   ReleaseDecision,
   ReleaseGatePolicyFile,
   ReleaseGateSnapshot,
+  ReleaseJobLogResult,
   ReleasePipelineJob,
   ReleasePreflightReport,
   ReleaseRunEvent,
@@ -305,6 +314,8 @@ export async function runReleaseCheck(
       let normalizedIssues: Array<{ number: number; title: string; labels: string[] }> = [];
       if (cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab') {
         normalizedIssues = await listGitLabOpenIssues(cfg, norm.fullRepo);
+      } else if (cfg.gitProvider === 'github' || norm.provider === 'github') {
+        normalizedIssues = await listGitHubOpenIssues(cfg, norm.fullRepo);
       } else {
         const { owner, repo } = splitRepo(norm.fullRepo);
         const openIssues = await forgejoApi<Array<{ number: number; title: string; labels?: Array<{ name?: string }> }>>(
@@ -352,13 +363,15 @@ export async function runReleaseCheck(
       if (ctx.prNumber) {
         const files = (cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab')
           ? await listGitLabMrFiles(cfg, norm.fullRepo, ctx.prNumber)
-          : await (async () => {
-              const { owner, repo } = splitRepo(norm.fullRepo);
-              return forgejoApi<Array<{ filename?: string; status?: string }>>(
-                cfg,
-                `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${ctx.prNumber}/files`,
-              );
-            })();
+          : (cfg.gitProvider === 'github' || norm.provider === 'github')
+            ? await listGitHubPrFiles(cfg, norm.fullRepo, ctx.prNumber)
+            : await (async () => {
+                const { owner, repo } = splitRepo(norm.fullRepo);
+                return forgejoApi<Array<{ filename?: string; status?: string }>>(
+                  cfg,
+                  `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${ctx.prNumber}/files`,
+                );
+              })();
         const sqlPaths = (files || [])
           .map((f) => String(f.filename || ''))
           .filter((name) => name.toLowerCase().endsWith('.sql'));
@@ -1205,12 +1218,16 @@ export async function approveAndExecuteRelease(
     try {
       const norm = normalizeRepo(rule.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
       const isGitLab = cfg.gitProvider === 'gitlab' || norm.provider === 'gitlab';
+      const isGitHub = cfg.gitProvider === 'github' || norm.provider === 'github';
       if (actionType === 'merge_pr') {
         if (!prNumber || prNumber <= 0) {
           throw new ReleaseGateError(400, 'prNumber is required for merge_pr action.');
         }
         if (isGitLab) {
           const merged = await mergeGitLabMr(cfg, norm.fullRepo, prNumber, rule.mergeMethod || 'squash');
+          mergeCommitSha = merged.mergeCommitSha || headSha;
+        } else if (isGitHub) {
+          const merged = await mergeGitHubPr(cfg, norm.fullRepo, prNumber, rule.mergeMethod || 'squash');
           mergeCommitSha = merged.mergeCommitSha || headSha;
         } else {
           const { owner, repo } = splitRepo(norm.fullRepo);
@@ -1243,6 +1260,13 @@ export async function approveAndExecuteRelease(
           const pl = await dispatchGitLabPipeline(cfg, norm.fullRepo, dispatchRef);
           executionStatus = 'executed';
           executionDetail = `Triggered GitLab pipeline${pl.id ? ` #${pl.id}` : ''} on ${norm.fullRepo}@${dispatchRef} -> ${rule.target}.`;
+        } else if (isGitHub) {
+          if (!rule.workflowId) {
+            throw new ReleaseGateError(400, `workflowId is missing on rule ${rule.id}.`);
+          }
+          await dispatchGitHubWorkflow(cfg, norm.fullRepo, rule.workflowId, dispatchRef);
+          executionStatus = 'executed';
+          executionDetail = `Dispatched GitHub workflow ${rule.workflowId} on ${norm.fullRepo}@${dispatchRef} -> ${rule.target}.`;
         } else {
           if (!rule.workflowId) {
             throw new ReleaseGateError(400, `workflowId is missing on rule ${rule.id}.`);
@@ -1395,12 +1419,17 @@ export async function approveAndExecuteRelease(
     finishedAt: isExecuted ? '' : finishedAt,
   };
   if (isExecuted) {
+    const providerLabel = cfg.gitProvider === 'github'
+      ? 'GitHub Actions'
+      : cfg.gitProvider === 'gitlab'
+        ? 'GitLab CI'
+        : 'Forgejo Actions';
     setStage(run, 'approval', { status: 'pass', summary: `Approved by ${actor}`, finishedAt: nowIso });
     setStage(run, 'merge', { status: 'pass', summary: executionDetail, startedAt: nowIso, finishedAt });
     setStage(run, 'pipeline', { status: 'running', summary: 'Waiting for CI/CD pipeline trigger…', startedAt: finishedAt });
     appendRunEvent(run, 'approval', 'success', `${actor}: ${reason}`, nowIso);
     appendRunEvent(run, 'merge', 'success', executionDetail, finishedAt);
-    appendRunEvent(run, 'pipeline', 'info', 'Polling Forgejo Actions workflow run…', finishedAt);
+    appendRunEvent(run, 'pipeline', 'info', `Polling ${providerLabel} workflow run…`, finishedAt);
   } else if (closedStatus === 'rejected') {
     setStage(run, 'approval', { status: 'fail', summary: `Rejected by ${actor}`, finishedAt });
     setStage(run, 'merge', { status: 'skipped', summary: 'Skipped (rejected)' });
@@ -1527,6 +1556,12 @@ async function syncReleaseRunOnce(
       commitSha: targetSha,
       sinceMs: parseMs(run.startedAt),
     });
+  } else if (cfg.gitProvider === 'github' || norm.provider === 'github') {
+    matched = await fetchGitHubPipelineStatus(cfg, norm.fullRepo, {
+      commitSha: targetSha,
+      deployWorkflows: rule?.deployWorkflows,
+      sinceMs: parseMs(run.startedAt),
+    });
   } else {
     const { owner, repo } = splitRepo(norm.fullRepo);
     const [runsRes, tasksRes] = await Promise.allSettled([
@@ -1551,6 +1586,26 @@ async function syncReleaseRunOnce(
       branch: run.ref,
       sinceMs: parseMs(run.startedAt),
     });
+  }
+  // Record step transitions for jobs carrying step snapshots (e.g. GitHub Actions).
+  const prevStepState = new Map<string, string>();
+  for (const prevJob of run.jobs || []) {
+    for (const st of prevJob.steps || []) {
+      prevStepState.set(`${prevJob.id}:${st.number}`, `${st.status}:${st.conclusion}`);
+    }
+  }
+  for (const nextJob of matched.jobs || []) {
+    for (const st of nextJob.steps || []) {
+      const key = `${nextJob.id}:${st.number}`;
+      const sig = `${st.status}:${st.conclusion}`;
+      if (prevStepState.get(key) === sig) continue;
+      if (st.status === 'in_progress') {
+        appendRunEvent(run, 'pipeline', 'info', `[${nextJob.name}] Running step ${st.number}: ${st.name}`);
+      } else if (st.status === 'completed' && st.conclusion && st.conclusion !== 'skipped') {
+        const lvl = st.conclusion === 'success' ? 'success' : 'error';
+        appendRunEvent(run, 'pipeline', lvl, `[${nextJob.name}] Step ${st.number} ${st.name} (${st.conclusion})`);
+      }
+    }
   }
   if (matched.workflowRun) run.workflowRun = matched.workflowRun;
   if (matched.jobs.length > 0 || run.jobs.length === 0) run.jobs = matched.jobs;
@@ -1584,6 +1639,7 @@ export function startReleaseRunTracker(
         const rule = policy.productionRules.find((r) => r.id === current.ruleId);
         const res = await syncReleaseRunOnce(cfg, current, rule, opts);
         if (res.pipelineState === 'failed') {
+          await appendFailedGitHubLogEvent(cfg, current);
           const finishedAt = new Date().toISOString();
           setStage(current, 'verify', { status: 'skipped', summary: 'Skipped after pipeline failure', finishedAt });
           setStage(current, 'closed', { status: 'fail', summary: 'Pipeline failed', finishedAt });
@@ -1632,6 +1688,7 @@ export async function syncReleaseRunByApprovalId(
   const prevClosed = run.closedStatus;
   const res = await syncReleaseRunOnce(cfg, run, rule, opts);
   if (res.pipelineState === 'failed') {
+    await appendFailedGitHubLogEvent(cfg, run);
     const finishedAt = new Date().toISOString();
     setStage(run, 'verify', { status: 'skipped', summary: 'Skipped after pipeline failure', finishedAt });
     setStage(run, 'closed', { status: 'fail', summary: 'Pipeline failed', finishedAt });
@@ -1649,6 +1706,136 @@ export async function syncReleaseRunByApprovalId(
   }
   startReleaseRunTracker(cfg, policy, approvalId, opts);
   return run;
+}
+
+async function appendFailedGitHubLogEvent(cfg: ReviewGateConfig, run: ReleaseRunRecord): Promise<void> {
+  try {
+    const norm = normalizeRepo(run.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
+    if (cfg.gitProvider !== 'github' && norm.provider !== 'github') return;
+    const failedJob = (run.jobs || []).find((j) => FAIL_JOB_STATUSES.has(String(j.status || '').toLowerCase()));
+    if (!failedJob) return;
+    const logRes = await fetchGitHubJobLog(cfg, norm.fullRepo, failedJob.id, {
+      jobName: failedJob.name,
+      htmlUrl: failedJob.url,
+      status: failedJob.status,
+      maxLines: 200,
+    });
+    if (logRes.available && logRes.errorLines.length > 0) {
+      const lines = logRes.excerpt.split(/\r?\n/);
+      const firstErr = (lines[logRes.errorLines[0] - 1] || '').trim().slice(0, 220);
+      if (firstErr) {
+        appendRunEvent(run, 'pipeline', 'error', `[${failedJob.name}] ${firstErr}`);
+      }
+    }
+  } catch {
+    // Best-effort log summary on pipeline failure
+  }
+}
+
+export async function getReleaseJobLog(
+  cfg: ReviewGateConfig,
+  approvalId: string,
+  jobId: number,
+  opts: { demoMode?: boolean } = {},
+): Promise<ReleaseJobLogResult> {
+  const run = readReleaseRuns(cfg.releaseRunsPath).find((r) => r.approvalId === approvalId);
+  if (!run) {
+    throw new ReleaseGateError(404, `Release run not found: ${approvalId}`);
+  }
+  const job = (run.jobs || []).find((j) => j.id === jobId);
+  if (!job) {
+    throw new ReleaseGateError(404, `Job ${jobId} not found in release run ${approvalId}`);
+  }
+  const fetchedAt = new Date().toISOString();
+  if (opts.demoMode) {
+    const isFail = FAIL_JOB_STATUSES.has(String(job.status || '').toLowerCase());
+    const excerpt = isFail
+      ? [
+          `##[group]Run ${job.name}`,
+          '2026-12-31T08:12:01.000Z Checking out repository...',
+          '2026-12-31T08:12:04.120Z Deploying container image v1.4.0 to prod-api-cluster',
+          '##[warning]Rolling update health check took longer than 10s',
+          '##[error]Readiness probe failed on pod api-gateway-7d8f9c: HTTP 503',
+          '2026-12-31T08:12:19.450Z Process completed with exit code 1.',
+          '##[endgroup]',
+        ].join('\n')
+      : [
+          `##[group]Run ${job.name}`,
+          `2026-12-31T08:10:01.000Z Starting job ${job.name} (run #${job.runNumber})`,
+          `2026-12-31T08:10:03.220Z Target environment: ${run.target}`,
+          `2026-12-31T08:10:09.840Z Verifying deployment checksum for ${run.mergeCommitSha.slice(0, 8)}`,
+          `2026-12-31T08:10:12.100Z Completed ${job.name} cleanly (exit code 0).`,
+          '##[endgroup]',
+        ].join('\n');
+    const lines = excerpt.split('\n');
+    const errorLines = lines
+      .map((l, idx) => (/##\[error\]|\bERROR\b|FAILED/.test(l) ? idx + 1 : 0))
+      .filter((n) => n > 0);
+    return {
+      jobId: job.id,
+      jobName: job.name,
+      provider: cfg.gitProvider === 'github' ? 'github' : cfg.gitProvider,
+      status: job.status,
+      available: true,
+      truncated: false,
+      totalLines: lines.length,
+      errorLines,
+      excerpt,
+      htmlUrl: job.url || '',
+      fetchedAt,
+      note: 'Demo log preview.',
+    };
+  }
+
+  const norm = normalizeRepo(run.repo, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
+  if (cfg.gitProvider === 'github' || norm.provider === 'github') {
+    const cachedPath = path.join(cfg.logsDir, `gh-job-${job.id}.log`);
+    try {
+      return await fetchGitHubJobLog(cfg, norm.fullRepo, job.id, {
+        jobName: job.name,
+        htmlUrl: job.url,
+        status: job.status,
+      });
+    } catch (err) {
+      if (fs.existsSync(cachedPath)) {
+        const cached = fs.readFileSync(cachedPath, 'utf8').replace(/\n$/, '');
+        const lines = cached.split(/\r?\n/);
+        const errorLines = lines
+          .map((l, idx) => (/##\[error\]|\bERROR\b|FAILED/.test(l) ? idx + 1 : 0))
+          .filter((n) => n > 0);
+        return {
+          jobId: job.id,
+          jobName: job.name,
+          provider: 'github',
+          status: job.status,
+          available: true,
+          truncated: false,
+          totalLines: lines.length,
+          errorLines,
+          excerpt: cached,
+          htmlUrl: job.url || '',
+          fetchedAt,
+          note: `Served from local cache (${err instanceof Error ? err.message : String(err)}).`,
+        };
+      }
+      throw err;
+    }
+  }
+
+  return {
+    jobId: job.id,
+    jobName: job.name,
+    provider: norm.provider === 'gitlab' ? 'gitlab' : cfg.gitProvider,
+    status: job.status,
+    available: false,
+    truncated: false,
+    totalLines: 0,
+    errorLines: [],
+    excerpt: '',
+    htmlUrl: job.url || '',
+    fetchedAt,
+    note: 'Inline job log viewer is supported for GitHub Actions; use the external job link for this provider.',
+  };
 }
 
 export function buildReleaseGateSnapshot(

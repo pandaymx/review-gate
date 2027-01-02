@@ -78,19 +78,32 @@ export function createCommandRunner(commandTemplate: string): ReviewRunner {
         const MAX_STDOUT = 512 * 1024;
         const MAX_STDERR = 32 * 1024;
         let reportedReviewing = false;
+        let lastStreamProgressAt = 0;
+
+        const emitStreamProgress = (chunkText: string, streamName: string): void => {
+          const now = Date.now();
+          if (reportedReviewing && now - lastStreamProgressAt < 2000) return;
+          reportedReviewing = true;
+          lastStreamProgressAt = now;
+          const tailLine = chunkText.trim().split(/\r?\n/).pop()?.slice(0, 140) || '';
+          onProgress({
+            stage: 'reviewing',
+            llmTurns: 1,
+            message: tailLine ? `[${streamName}] ${tailLine}` : 'Runner emitted output',
+          });
+        };
 
         child.stdout.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           if (stdout.length < MAX_STDOUT) {
             stdout = (stdout + text).slice(0, MAX_STDOUT);
           }
-          if (!reportedReviewing) {
-            reportedReviewing = true;
-            onProgress({ stage: 'reviewing', llmTurns: 1, message: 'Runner emitted output' });
-          }
+          emitStreamProgress(text, 'stdout');
         });
         child.stderr.on('data', (chunk: Buffer) => {
-          stderr = (stderr + chunk.toString('utf8')).slice(-MAX_STDERR);
+          const text = chunk.toString('utf8');
+          stderr = (stderr + text).slice(-MAX_STDERR);
+          emitStreamProgress(text, 'stderr');
         });
 
         const killTimer = setTimeout(() => {

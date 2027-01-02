@@ -6,7 +6,7 @@ export type RequestedReviewMode = 'auto' | 'full' | 'incremental';
 
 export type RunnerType = 'openai-compatible' | 'command' | 'agy' | 'mock';
 
-export type GitProviderType = 'forgejo' | 'gitea' | 'gitlab';
+export type GitProviderType = 'forgejo' | 'gitea' | 'gitlab' | 'github';
 
 export type CommitStatusState = 'pending' | 'success' | 'failure' | 'error' | 'warning';
 
@@ -68,6 +68,7 @@ export type ReviewGateConfig = {
   autoRequestChanges: boolean;
   autoCommitStatus: boolean;
   reviewDraftPrs: boolean;
+  pollIntervalSeconds: number;
 
   runnerType: RunnerType;
   runnerTimeoutSeconds: number;
@@ -443,6 +444,7 @@ export type DashboardSnapshot = {
     autoCommitStatus: boolean;
     commitStatusContext: string;
     reviewDraftPrs: boolean;
+    pollIntervalSeconds?: number;
     gitProvider: GitProviderType;
     forgejoOrg: string;
     forgejoPublicBaseUrl: string;
@@ -580,16 +582,43 @@ export type ReleaseClosedStatus =
   | 'dry_run'
   | 'rejected';
 
+export type ReleasePipelineJobStep = {
+  number: number;
+  name: string;
+  status: string;
+  conclusion: string;
+  startedAt: string;
+  completedAt: string;
+};
+
+export type ReleaseJobLogResult = {
+  jobId: number;
+  jobName: string;
+  provider: GitProviderType;
+  status: string;
+  available: boolean;
+  truncated: boolean;
+  totalLines: number;
+  errorLines: number[];
+  excerpt: string;
+  htmlUrl: string;
+  fetchedAt: string;
+  note?: string;
+};
+
 export type ReleasePipelineJob = {
   id: number;
   name: string;
   workflowId: string;
   runNumber: number;
   status: string;
+  conclusion?: string;
   url: string;
   startedAt: string;
   updatedAt: string;
   durationMs: number;
+  steps?: ReleasePipelineJobStep[];
+  hasLogs?: boolean;
 };
 
 export type ReleaseVerifyResult = {

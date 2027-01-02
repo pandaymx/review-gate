@@ -22,6 +22,7 @@ import {
   approveAndExecuteRelease,
   buildReleaseGateSnapshot,
   getActivePreflights,
+  getReleaseJobLog,
   loadReleasePolicy,
   readReleaseRuns,
   runReleasePreflight,
@@ -65,7 +66,7 @@ import type {
 } from './types.ts';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const ALLOWED_ACTIONS = new Set(['opened', 'reopened', 'synchronized', 'ready_for_review']);
+const ALLOWED_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'synchronized', 'ready_for_review']);
 const ALLOWED_EVENTS = new Set(['pull_request', 'pull_request_sync']);
 const OPEN_PRS_CACHE_MS = 15000;
 
@@ -232,6 +233,7 @@ export function createReviewGateServer(
         autoCommitStatus: cfg.autoCommitStatus,
         commitStatusContext: cfg.commitStatusContext,
         reviewDraftPrs: cfg.reviewDraftPrs,
+        pollIntervalSeconds: cfg.pollIntervalSeconds,
         gitProvider: cfg.gitProvider,
         forgejoOrg: cfg.forgejoOrg,
         forgejoPublicBaseUrl: cfg.forgejoPublicBaseUrl,
@@ -991,6 +993,31 @@ export function createReviewGateServer(
       return;
     }
 
+    const jobLogMatch = url.pathname.match(/^\/api\/v1\/release\/runs\/([^/]+)\/jobs\/(\d+)\/log$/);
+    if (req.method === 'GET' && jobLogMatch) {
+      if (!requireInternalAccess(req, res, 'release/job-log')) return;
+      let approvalId = '';
+      try {
+        approvalId = decodeURIComponent(jobLogMatch[1]);
+      } catch {
+        sendJson(res, 400, { error: 'invalid approvalId encoding' });
+        return;
+      }
+      const jobId = Number.parseInt(jobLogMatch[2], 10);
+      if (!approvalId || !Number.isFinite(jobId) || jobId <= 0) {
+        sendJson(res, 400, { error: 'invalid approvalId or jobId' });
+        return;
+      }
+      try {
+        const result = await getReleaseJobLog(cfg, approvalId, jobId, { demoMode });
+        sendJson(res, 200, result);
+      } catch (err) {
+        const status = err instanceof ReleaseGateError ? err.status : 502;
+        sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/v1/release/sync') {
       if (!requireInternalAccess(req, res, 'release/sync')) return;
       let bodyBuf: Buffer;
@@ -1427,6 +1454,7 @@ export function createReviewGateServer(
         url.pathname === '/api/v1/webhooks/forgejo/pr'
         || url.pathname === '/api/v1/webhooks/gitea/pr'
         || url.pathname === '/api/v1/webhooks/gitlab/mr'
+        || url.pathname === '/api/v1/webhooks/github/pr'
         || url.pathname === '/api/v1/webhooks/pr'
       )
     ) {
@@ -1620,8 +1648,57 @@ export function createReviewGateServer(
   }, 15000);
   heartbeat.unref();
 
+  let pollInFlight = false;
+  let pollTimer: NodeJS.Timeout | null = null;
+  if (!demoMode && cfg.pollIntervalSeconds > 0) {
+    pollTimer = setInterval(() => {
+      if (pollInFlight) return;
+      pollInFlight = true;
+      (async () => {
+        try {
+          const pulls = await listOpenPrs(cfg, { org: cfg.gitOrg || cfg.forgejoOrg });
+          const state = readState(cfg.statePath);
+          for (const pr of pulls) {
+            if (pr.draft && !cfg.reviewDraftPrs) continue;
+            if (!pr.head_sha) continue;
+            if (isAlreadyReviewed(state, pr.repo, pr.number, pr.head_sha)) continue;
+            const inActive = activeTask
+              && activeTask.repo === pr.repo
+              && activeTask.prNumber === pr.number
+              && activeTask.headSha === pr.head_sha;
+            const inQueue = queue.some((t) => (
+              t.repo === pr.repo && t.prNumber === pr.number && t.headSha === pr.head_sha
+            ));
+            if (inActive || inQueue) continue;
+            await resolveAndDispatchPrReview({
+              repo: pr.repo,
+              prNumber: pr.number,
+              headSha: pr.head_sha,
+              headRef: pr.head_ref,
+              baseRef: pr.base_ref,
+              title: pr.title,
+              htmlUrl: pr.html_url,
+              prAuthor: pr.author,
+              action: 'poll',
+              source: 'poll',
+              dryRun: false,
+              requestedMode: 'auto',
+            });
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[poll] failed to scan open PRs: ${msg}`);
+        } finally {
+          pollInFlight = false;
+        }
+      })();
+    }, cfg.pollIntervalSeconds * 1000);
+    pollTimer.unref();
+  }
+
   const close = (): Promise<void> => new Promise((resolve) => {
     clearInterval(heartbeat);
+    if (pollTimer) clearInterval(pollTimer);
     for (const client of sseClients) {
       try { client.end(); } catch { /* ignore */ }
     }

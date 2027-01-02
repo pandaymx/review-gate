@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +21,16 @@ import type {
   SeverityCounts,
 } from './types.ts';
 import { HttpStatusError, getRepoShortName, splitRepo } from './providers/common.ts';
+import {
+  fetchGitHubCompareDelta,
+  fetchGitHubPrContext,
+  getGitHubBotLogin,
+  getGitHubPrMeta,
+  listGitHubOpenPrs,
+  postGitHubCommitStatus,
+  postGitHubIdempotentComment,
+  postGitHubPullReview,
+} from './providers/github.ts';
 import {
   fetchGitLabCompareDelta,
   fetchGitLabPrContext,
@@ -150,9 +159,12 @@ export async function getPrMeta(
   provider?: GitProviderType | null,
 ): Promise<NormalizedPrMeta> {
   const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, provider || cfg.gitProvider);
-  const resolved = provider || (norm.provider === 'gitlab' ? 'gitlab' : cfg.gitProvider);
+  const resolved = provider || (norm.provider === 'gitlab' ? 'gitlab' : norm.provider === 'github' ? 'github' : cfg.gitProvider);
   if (resolved === 'gitlab') {
     return getGitLabMrMeta(cfg, norm.fullRepo, prNumber);
+  }
+  if (resolved === 'github') {
+    return getGitHubPrMeta(cfg, norm.fullRepo, prNumber);
   }
   const { owner, repo } = splitRepo(norm.fullRepo);
   const pr = await forgejoApi<{
@@ -188,6 +200,9 @@ export async function listOpenPrs(
 ): Promise<OpenPrItem[]> {
   if (cfg.gitProvider === 'gitlab') {
     return listGitLabOpenPrs(cfg, { org, reposFilter });
+  }
+  if (cfg.gitProvider === 'github') {
+    return listGitHubOpenPrs(cfg, { org, reposFilter });
   }
   const state = readState(cfg.statePath);
   const repoSet = reposFilter && reposFilter.length > 0
@@ -286,83 +301,12 @@ export async function fetchPrContext(
   if (resolvedProvider === 'gitlab') {
     return fetchGitLabPrContext(cfg, { fullRepo, prNumber: num, maxDiffBytes });
   }
+  if (resolvedProvider === 'github') {
+    return fetchGitHubPrContext(cfg, { fullRepo, prNumber: num, maxDiffBytes });
+  }
   const { owner, repo } = splitRepo(fullRepo);
   const localPath = cfg.localProjectsRoot ? path.join(cfg.localProjectsRoot, getRepoShortName(fullRepo)) : '';
   const localExists = Boolean(localPath && fs.existsSync(localPath));
-
-  if (resolvedProvider === 'github') {
-    const fields =
-      'number,title,body,author,state,isDraft,headRefName,headRefOid,baseRefName,url,files,commits,comments,reviews,additions,deletions,changedFiles,updatedAt';
-    const rawMeta = execFileSync('gh', ['pr', 'view', String(num), '--repo', fullRepo, '--json', fields], {
-      encoding: 'utf8',
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    const meta = JSON.parse(rawMeta) as Record<string, unknown>;
-    const rawDiff = execFileSync('gh', ['pr', 'diff', String(num), '--repo', fullRepo], {
-      encoding: 'utf8',
-      maxBuffer: 20 * 1024 * 1024,
-    });
-    const diffInfo = truncateDiffByFile(rawDiff, maxDiffBytes);
-    const files = (meta.files as Array<{ path: string; additions?: number; deletions?: number }> | undefined) || [];
-    const commits = (meta.commits as Array<{ oid?: string; messageHeadline?: string; authors?: Array<{ login?: string; name?: string }> }> | undefined) || [];
-    const reviews = (meta.reviews as Array<{ id?: string; author?: { login?: string }; state?: string; body?: string }> | undefined) || [];
-    const comments = (meta.comments as Array<{ id?: string; author?: { login?: string }; body?: string }> | undefined) || [];
-
-    return {
-      provider: 'github',
-      repo: fullRepo,
-      number: Number(meta.number),
-      state: String(meta.state || '').toLowerCase(),
-      merged: String(meta.state || '').toLowerCase() === 'merged',
-      draft: Boolean(meta.isDraft),
-      title: String(meta.title || ''),
-      body: String(meta.body || ''),
-      author: (meta.author as { login?: string } | undefined)?.login || '',
-      head: { ref: String(meta.headRefName || ''), sha: String(meta.headRefOid || '') },
-      base: { ref: String(meta.baseRefName || '') },
-      html_url: String(meta.url || ''),
-      stats: {
-        changed_files: Number(meta.changedFiles ?? files.length),
-        additions: Number(meta.additions ?? 0),
-        deletions: Number(meta.deletions ?? 0),
-      },
-      files: files.map((f) => ({
-        filename: f.path,
-        status: 'changed',
-        additions: f.additions ?? 0,
-        deletions: f.deletions ?? 0,
-      })),
-      commits: commits.map((c) => ({
-        sha: (c.oid || '').slice(0, 12),
-        message: (c.messageHeadline || '').trim(),
-        author: c.authors?.[0]?.login || c.authors?.[0]?.name || '',
-      })),
-      existing_reviews: reviews.map((rv) => ({
-        id: rv.id ?? null,
-        user: rv.author?.login || '',
-        state: rv.state || '',
-        body: (rv.body || '').slice(0, 500),
-      })),
-      existing_comments: comments.map((cm) => ({
-        id: cm.id ?? null,
-        user: cm.author?.login || '',
-        has_marker: String(cm.body || '').includes(cfg.commentMarkerPrefix),
-        body_preview: String(cm.body || '').slice(0, 300),
-      })),
-      local_repo: {
-        exists: localExists,
-        path: localExists ? localPath : null,
-        has_agents_md: localExists && fs.existsSync(path.join(localPath, 'AGENTS.md')),
-        has_rules_md: localExists && fs.existsSync(path.join(localPath, '.agent', 'RULES.md')),
-      },
-      diff_meta: {
-        truncated: diffInfo.truncated,
-        total_bytes: diffInfo.totalBytes,
-        truncated_files: diffInfo.truncatedFiles,
-      },
-      diff: diffInfo.diff,
-    };
-  }
 
   const base = `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const [pr, files, commits, reviews, comments, rawDiff] = await Promise.all([
@@ -471,6 +415,9 @@ export async function fetchCompareDelta(
   const fullRepo = norm.fullRepo;
   if (norm.provider === 'gitlab') {
     return fetchGitLabCompareDelta(cfg, { fullRepo, baseSha: cleanBase, headSha: cleanHead, includeDiff, maxDiffBytes });
+  }
+  if (norm.provider === 'github') {
+    return fetchGitHubCompareDelta(cfg, { fullRepo, baseSha: cleanBase, headSha: cleanHead, includeDiff, maxDiffBytes });
   }
   const { owner, repo } = splitRepo(fullRepo);
   const basePath = `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
@@ -666,6 +613,17 @@ export async function postCommitStatus(
       dryRun,
     });
   }
+  if (norm.provider === 'github') {
+    return postGitHubCommitStatus(cfg, {
+      fullRepo,
+      sha: cleanSha,
+      state: cleanState,
+      description,
+      context,
+      targetUrl,
+      dryRun,
+    });
+  }
   const { owner, repo } = splitRepo(fullRepo);
   const payload = {
     state: cleanState,
@@ -694,6 +652,9 @@ export async function postCommitStatus(
 export async function getAuthenticatedBotLogin(cfg: ReviewGateConfig): Promise<string> {
   if (cfg.gitProvider === 'gitlab') {
     return getGitLabBotLogin(cfg);
+  }
+  if (cfg.gitProvider === 'github') {
+    return getGitHubBotLogin(cfg);
   }
   const token = cfg.gitToken || cfg.forgejoToken;
   const baseUrl = (cfg.gitBaseUrl || cfg.forgejoBaseUrl).replace(/\/+$/, '');
@@ -765,6 +726,24 @@ export async function postIdempotentComment(
       dryRun,
     });
   }
+  if (resolvedProvider === 'github') {
+    return postGitHubIdempotentComment(cfg, {
+      fullRepo,
+      prNumber: num,
+      body,
+      headSha,
+      verdict,
+      submitReview,
+      prAuthor,
+      durationMs,
+      visual,
+      reviewMode,
+      prevSha,
+      roundMode,
+      prevCounts,
+      dryRun,
+    });
+  }
   const botDisplayName = cfg.botLogins[0] || 'review-gate';
 
   const renderForRound = (roundNum: number): string => {
@@ -806,33 +785,6 @@ export async function postIdempotentComment(
       body_length: previewBody.length,
       marker: previewBody.split('\n')[0],
     };
-  }
-
-  if (resolvedProvider === 'github') {
-    const markedBody = renderForRound(1);
-    fs.mkdirSync(cfg.dataDir, { recursive: true });
-    const tmpFile = path.join(cfg.dataDir, `.gh_comment_${process.pid}_${Date.now()}.md`);
-    fs.writeFileSync(tmpFile, markedBody, 'utf8');
-    try {
-      const existingRaw = execFileSync('gh', ['pr', 'view', String(num), '--repo', fullRepo, '--json', 'comments'], {
-        encoding: 'utf8',
-      });
-      const existing = (JSON.parse(existingRaw).comments || []) as Array<{ body?: string }>;
-      const hasPrev = existing.some((c) => String(c.body || '').includes(cfg.commentMarkerPrefix));
-      const args = ['pr', 'comment', String(num), '--repo', fullRepo, '--body-file', tmpFile];
-      if (hasPrev) args.push('--edit-last');
-      execFileSync('gh', args, { encoding: 'utf8' });
-      return {
-        provider: 'github',
-        action: hasPrev ? 'updated' : 'created',
-        repo: fullRepo,
-        pr: num,
-        round: 1,
-        archived_comment_id: null,
-      };
-    } finally {
-      fs.rmSync(tmpFile, { force: true });
-    }
   }
 
   const { owner, repo } = splitRepo(fullRepo);
@@ -1004,9 +956,12 @@ export async function postPullReview(
     dryRun?: boolean;
   },
 ): Promise<Record<string, unknown>> {
-  const norm = normalizeRepo(repoInput, cfg.forgejoOrg);
+  const norm = normalizeRepo(repoInput, cfg.gitOrg || cfg.forgejoOrg, cfg.gitProvider);
   const num = Number(prNumber || norm.prFromUrl);
   const fullRepo = norm.fullRepo;
+  if (norm.provider === 'github') {
+    return postGitHubPullReview(cfg, { fullRepo, prNumber: num, reviewPayload, dryRun });
+  }
   const { owner, repo } = splitRepo(fullRepo);
   const payload = {
     body: reviewPayload.body || '',

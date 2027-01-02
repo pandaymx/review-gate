@@ -696,6 +696,44 @@
     if (method === 'GET' && parsed.pathname === '/api/v1/release/overview') {
       return makeJsonResponse(data.dashboard.releaseGate, 200);
     }
+    const jobLogMatch = parsed.pathname.match(/^\/api\/v1\/release\/runs\/([^/]+)\/jobs\/(\d+)\/log$/);
+    if (method === 'GET' && jobLogMatch) {
+      const approvalId = decodeURIComponent(jobLogMatch[1]);
+      const jobId = Number.parseInt(jobLogMatch[2], 10);
+      const rg = data.dashboard.releaseGate || {};
+      const run = (rg.runs || []).find((r) => r.approvalId === approvalId);
+      const job = run && (run.jobs || []).find((j) => Number(j.id) === jobId);
+      if (!run || !job) {
+        return makeJsonResponse({ error: `Job ${jobId} not found in ${approvalId}` }, 404);
+      }
+      const excerpt = [
+        `##[group]Run ${job.name}`,
+        `2026-12-31T08:10:01.000Z Starting job ${job.name} (run #${job.runNumber})`,
+        `2026-12-31T08:10:04.220Z Target environment: ${run.target}`,
+        job.status === 'failure' || job.status === 'failed'
+          ? '##[error]Deployment probe failed with HTTP 503'
+          : `2026-12-31T08:10:12.100Z Completed ${job.name} cleanly (exit code 0).`,
+        '##[endgroup]',
+      ].join('\n');
+      const lines = excerpt.split('\n');
+      const errorLines = lines
+        .map((l, idx) => (/##\[error\]|\bERROR\b|FAILED/.test(l) ? idx + 1 : 0))
+        .filter((n) => n > 0);
+      return makeJsonResponse({
+        jobId: job.id,
+        jobName: job.name,
+        provider: 'github',
+        status: job.status,
+        available: true,
+        truncated: false,
+        totalLines: lines.length,
+        errorLines,
+        excerpt,
+        htmlUrl: job.url || '',
+        fetchedAt: new Date().toISOString(),
+        note: 'Static sandbox preview log (GitHub Pages).',
+      }, 200);
+    }
     if (method === 'GET' && parsed.pathname === '/api/v1/release/runs') {
       return makeJsonResponse({ runs: data.dashboard.releaseGate.runs || [], activePreflights: [] }, 200);
     }
