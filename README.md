@@ -4,7 +4,7 @@ English | [简体中文](./README.zh-CN.md)
 
 **[Live Interactive Demo (GitHub Pages)](https://pandaymx.github.io/review-gate/)** — browser-side static sandbox seeded with the exact same demo dataset (`Overview`, `Code Gate`, `Release Gate`, 6-stage pipelines & drift alerts; zero backend required).
 
-**Zero-runtime-dependency, self-hosted AI PR/MR review & production release gate for Forgejo, Gitea & GitLab** — combining a **Code Gate** (3-tier smart re-review, round-based collapsible PR/MR comments, formal lock/unlock, pluggable runners, live SSE dashboard) with a hard-isolated **Release Gate** (declarative production-impact badges, read-only preflight checks, exact target-phrase approval guard, optional approval token, and append-only JSONL audit ledger).
+**Zero-runtime-dependency, self-hosted & serverless AI PR/MR review & production release gate for GitHub, Forgejo, Gitea & GitLab** — combining a **Code Gate** (3-tier smart re-review, round-based collapsible PR/MR comments, formal lock/unlock, pluggable runners, live SSE dashboard, and zero-server `review-gate ci` GitHub Actions mode) with a hard-isolated **Release Gate** (declarative production-impact badges, read-only preflight checks, exact target-phrase approval guard, optional approval token, Actions step/job log viewer, and append-only JSONL audit ledger).
 
 Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs: runs directly on **Bun** or **Node.js 22.18+/24+**, and compiles into a single self-contained binary with embedded UI assets.
 
@@ -12,7 +12,7 @@ Built with **TypeScript (erasable syntax)** using standard `node:*` and Web APIs
 
 ```mermaid
 flowchart LR
-  Forgejo["Forgejo / Gitea / GitLab Webhook"] -->|"HMAC SHA-256 / X-Gitlab-Token"| Gate["review-gate Server"]
+  Forgejo["GitHub / Forgejo / Gitea / GitLab Webhook"] -->|"HMAC SHA-256 / X-Gitlab-Token"| Gate["review-gate Server"]
   Gate --> Code["Code Gate\n(3-Tier Smart PR Review)"]
   Gate --> Release["Release Gate\n(Production Pre-flight & Approval)"]
   Code --> Runner["Pluggable Runner\n(openai-compatible / command / agy / mock)"]
@@ -65,6 +65,7 @@ flowchart LR
 
 | Provider | Minimum / Recommended Version | Verified Version (E2E) | Webhook Auth | Merge Lock / Unlock | Release Pipeline Tracking |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **GitHub** | REST API v3 (`2022-11-28`) / GitHub Actions | Mock E2E (`test/github.test.ts`) + `review-gate ci` | HMAC SHA-256 (`x-hub-signature-256`) or optional `POLL_INTERVAL_SECONDS` | Formal Review (`REQUEST_CHANGES` / `APPROVE`, graceful `422` skip on self-PR) + Commit Status (`warning`→`success`) | Native `/actions/runs?head_sha=` + `/jobs` (live `steps[]`) + ETag `304` cache + **302-safe Job Log Viewer** |
 | **Forgejo** | v7+ (Actions API v10+) | Forgejo v16 / v17 | HMAC SHA-256 (`x-forgejo-signature`) | Formal Review (`REQUEST_CHANGES` / `APPROVED`) + Commit Status | Native `/actions/runs` + `/actions/tasks` + `workflow_dispatch` |
 | **Gitea** | **v1.21+** (v1.23+ for `workflow_dispatch`, v1.24+ for `/actions/runs`) | **Gitea v1.22.6** (`gitea/gitea:1.22-rootless`) | HMAC SHA-256 (`x-gitea-signature`) | Formal Review (`REQUEST_CHANGES` / `APPROVED`) + Commit Status | Auto-fallback on `404` for `/compare` (via `/git/commits/{sha}` ancestry walk) and `/actions/runs` & `/actions/tasks` |
 | **GitLab (CE / EE)** | **v15.7+** (REST API v4; `/changes` fallback for older versions) | **GitLab CE v19.7.0** (`gitlab/gitlab-ce`) | Secret token (`X-Gitlab-Token`, timing-safe) | **Resolvable Discussion** thread (auto-resolve on pass, works on CE Free & EE) + Commit Status (`failed` / `success`) | Native `/pipelines?sha=` + `/pipelines/:id/jobs` + `POST /pipeline` + async `merge_commit_sha` polling |
@@ -104,10 +105,23 @@ Open `http://127.0.0.1:48097` and click **Dry-Run** on `acme/api-gateway#42` to 
    ./dist/review-gate serve --env ./.env
    ```
 3. Configure a **Webhook** (repository, group, or organization level):
+   - GitHub: `https://<your-host>/api/v1/webhooks/github/pr` (HMAC SHA-256 `WEBHOOK_SECRET`, event: `Pull requests` including `synchronize`). No public endpoint? Set `POLL_INTERVAL_SECONDS=60` to poll open PRs directly via REST API v3.
    - Forgejo: `https://<your-host>/api/v1/webhooks/forgejo/pr` (HMAC SHA-256 `WEBHOOK_SECRET`, events: `Pull Request`, `Pull Request Synchronized`)
    - Gitea: `https://<your-host>/api/v1/webhooks/gitea/pr` (HMAC SHA-256 `WEBHOOK_SECRET`, events: `Pull Request`)
    - GitLab: `https://<your-host>/api/v1/webhooks/gitlab/mr` (`Secret token = WEBHOOK_SECRET` sent via `X-Gitlab-Token`, trigger: `Merge request events`; title/label edits without `oldrev` are ignored automatically)
    - Generic auto-detected route: `https://<your-host>/api/v1/webhooks/pr`
+
+## Serverless GitHub Actions Mode (`review-gate ci`)
+
+Don't want to self-host a server or expose a public webhook? Copy [`examples/github-actions-review-gate.yml`](./examples/github-actions-review-gate.yml) into `.github/workflows/review-gate.yml` and set `LLM_API_KEY` in repository secrets:
+
+- Runs stateless 3-tier re-review (`carry_forward` / `incremental` / `full`) by recovering the previous round directly from PR comment markers.
+- Groups progress logs with `::group::` / `::endgroup::`, emits inline `::error` / `::warning` diff annotations, and writes formatted reports to `$GITHUB_STEP_SUMMARY`.
+- Exits with code `1` when `--fail-on-blocker` is set and the verdict is `REQUEST_CHANGES`.
+
+### Self-Hosted GitHub Actions Job Logs
+
+In `Release Gate`, GitHub Actions jobs display live `steps[]` pills while running and expose an inline **View Log** drawer powered by `GET /api/v1/release/runs/:approvalId/jobs/:jobId/log`. Log downloads handle GitHub's `302` redirect to Azure Blob SAS URLs with `redirect: 'manual'` (never forwarding `Authorization`), strip ANSI sequences, redact secrets, and highlight `##[error]` lines.
 4. Enable Branch Protection on target branches:
    - Forgejo / Gitea: require status check `Review Gate` (or `COMMIT_STATUS_CONTEXT`) and enable `Block on rejected reviews` if using `AUTO_REQUEST_CHANGES=true`.
    - GitLab: enable *Pipelines must succeed* (for `Review Gate` commit status) and *All threads must be resolved* (for Resolvable Discussion lock/unlock on both GitLab CE and EE).
@@ -221,6 +235,7 @@ Keep high-frequency PR reviews and high-risk production approvals inside **one s
 ```text
 review-gate serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
 review-gate demo           [--port <n>] [--host <h>] [--data-dir <dir>]
+review-gate ci             [--repo <o/r>] [--pr <num>] [--mode auto|incremental|full] [--dry-run] [--fail-on-blocker] [--no-annotations] [--no-summary]
 review-gate list-open      [--org <org>] [--repos r1,r2]
 review-gate fetch          --repo <owner/repo|group/sub/project|url> [--pr <num>] [--provider forgejo|gitea|gitlab|github]
 review-gate fetch-delta    --repo <owner/repo|group/sub/project|url> --base <sha> --head <sha>

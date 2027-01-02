@@ -1,0 +1,45 @@
+# Copy this file to .github/workflows/review-gate.yml in your repository.
+# Zero server required: runs stateless 3-tier re-review directly in GitHub Actions,
+# writes formatted reports to $GITHUB_STEP_SUMMARY, emits inline ::error / ::warning
+# annotations on PR diffs, and posts round-based collapsible PR comments.
+
+name: Review Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Run Review Gate (serverless CI mode)
+        env:
+          GIT_PROVIDER: github
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNNER_TYPE: openai-compatible
+          LLM_BASE_URL: https://api.openai.com/v1
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: gpt-4o-mini
+          AUTO_POST_PR_COMMENT: "true"
+          AUTO_COMMIT_STATUS: "true"
+          # Set to "true" if using a dedicated bot account token (GitHub blocks self-reviews via 422).
+          AUTO_REQUEST_CHANGES: "false"
+        run: |
+          bunx github:pandaymx/review-gate ci --fail-on-blocker

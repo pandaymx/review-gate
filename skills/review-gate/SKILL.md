@@ -1,6 +1,6 @@
 ---
 name: review-gate
-description: "Use Review Gate CLI to list open PRs/MRs, fetch diffs and incremental deltas, plan 3-tier review strategies, format/post idempotent round-based comments, and run read-only release preflight checks across Forgejo, Gitea, and GitLab. Tested with Google Antigravity only; other agents are untested."
+description: "Use Review Gate CLI to list open PRs/MRs, fetch diffs and incremental deltas, plan 3-tier review strategies, format/post idempotent round-based comments, run serverless GitHub Actions reviews (ci), and run read-only release preflight checks across GitHub, Forgejo, Gitea, and GitLab. Tested with Google Antigravity only; other agents are untested."
 ---
 
 # Review Gate CLI Workflow (`review-gate`)
@@ -14,6 +14,9 @@ Use this skill to perform read-only PR/MR code reviews, incremental delta re-rev
 All commands below match `src/cli.ts`:
 
 ```bash
+# Serverless GitHub Actions PR review (stateless 3-tier re-review + annotations + step summary)
+review-gate ci [--repo <owner/repo>] [--pr <num>] [--mode auto|incremental|full] [--dry-run] [--fail-on-blocker] [--no-annotations] [--no-summary]
+
 # List open PRs/MRs and review deduplication status
 review-gate list-open [--org <org>] [--repos r1,r2]
 

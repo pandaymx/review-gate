@@ -16,12 +16,13 @@ import {
   postPullReview,
 } from './forgejo.ts';
 import type { GitProviderType } from './types.ts';
+import { runCiReview } from './ci.ts';
 import { loadReleasePolicy, readReleaseAudit, runReleasePreflight } from './release.ts';
 import { createReviewGateServer } from './server.ts';
 import { appendRunHistory, readState } from './store.ts';
 import { buildReviewTargetUrl, decideReviewStrategy } from './strategy.ts';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.6.1';
 
 type ParsedFlags = Record<string, string | boolean>;
 
@@ -49,13 +50,14 @@ function parseArgs(argv: string[]): { cmd: string; flags: ParsedFlags } {
 }
 
 function usage(): void {
-  process.stderr.write(`review-gate v${VERSION} — Self-hosted AI PR/MR merge gate for Forgejo, Gitea & GitLab
+  process.stderr.write(`review-gate v${VERSION} — Self-hosted AI PR/MR merge gate for GitHub, Forgejo, Gitea & GitLab
 
 Usage: review-gate <command> [options]
 
 Commands:
   serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
   demo           [--port <n>] [--host <h>] [--data-dir <dir>]
+  ci             [--repo <o/r>] [--pr <num>] [--mode auto|incremental|full] [--dry-run] [--fail-on-blocker] [--no-annotations] [--no-summary]
   list-open      [--org <org>] [--repos r1,r2]
   fetch          --repo <owner/repo|repo|url> [--pr <num>] [--provider forgejo|gitea|gitlab|github] [--max-diff-bytes 120000] [--out <file>]
   fetch-delta    --repo <owner/repo|repo|url> --base <sha> --head <sha> [--max-diff-bytes 80000] [--no-diff] [--out <file>]
@@ -131,6 +133,32 @@ export async function runCli(argv: string[]): Promise<void> {
   });
 
   switch (cmd) {
+    case 'ci': {
+      const ciCfg = loadConfig({
+        envFile,
+        overrides: {
+          gitProvider: 'github',
+          ...(dataDirOverride ? { dataDir: dataDirOverride } : {}),
+        },
+      });
+      const modeRaw = strFlag(flags, 'mode') || 'auto';
+      const mode: 'auto' | 'incremental' | 'full' =
+        modeRaw === 'incremental' || modeRaw === 'full' ? modeRaw : 'auto';
+      const result = await runCiReview(ciCfg, {
+        repo: strFlag(flags, 'repo') || undefined,
+        prNumber: strFlag(flags, 'pr') ? Number.parseInt(strFlag(flags, 'pr'), 10) : undefined,
+        mode,
+        dryRun: Boolean(flags['dry-run']),
+        failOnBlocker: Boolean(flags['fail-on-blocker']),
+        annotations: flags['no-annotations'] ? false : undefined,
+        writeSummary: !flags['no-summary'],
+      });
+      if (result.exitCode !== 0) {
+        process.exitCode = result.exitCode;
+      }
+      break;
+    }
+
     case 'list-open': {
       const org = strFlag(flags, 'org') || cfg.forgejoOrg;
       const reposRaw = strFlag(flags, 'repos');

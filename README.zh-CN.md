@@ -4,7 +4,7 @@
 
 **[在线交互演示（GitHub Pages · 中文模式）](https://pandaymx.github.io/review-gate/?lang=zh)** — 纯浏览器静态沙箱，内置与本地演示完全一致的数据集（工作台首页、Code Gate 审阅收件箱、Release Gate 6 阶段发布闭环与基线漂移告警，无需后端或 API Key）。
 
-**面向 Forgejo、Gitea 与 GitLab 的零运行时依赖、自托管 AI PR/MR 审阅与生产发布门禁** — 将 **Code Gate**（三层智能复审、按轮次折叠的 PR/MR 评论、正式锁/解锁合并、可插拔 Runner、实时 SSE 控制台）与硬隔离的 **Release Gate**（声明式生产影响警示标、只读发版预检、精确目标名二次确认、可选审批令牌及仅追加 JSONL 审计账本）整合在同一套工作台中。
+**面向 GitHub、Forgejo、Gitea 与 GitLab 的零运行时依赖、自托管与无服务器 AI PR/MR 审阅与生产发布门禁** — 将 **Code Gate**（三层智能复审、按轮次折叠的 PR/MR 评论、正式锁/解锁合并、可插拔 Runner、实时 SSE 控制台以及零服务器 `review-gate ci` GitHub Actions 模式）与硬隔离的 **Release Gate**（声明式生产影响警示标、只读发版预检、精确目标名二次确认、可选审批令牌、Actions 步骤与 Job 日志抽屉及仅追加 JSONL 审计账本）整合在同一套工作台中。
 
 基于 **TypeScript（可擦除语法）** 与标准 `node:*` / Web API 构建：可直接在 **Bun** 或 **Node.js 22.18+/24+** 上运行，也支持编译为内嵌全部前端静态资源的单一独立可执行文件。
 
@@ -12,7 +12,7 @@
 
 ```mermaid
 flowchart LR
-  Forgejo["Forgejo / Gitea / GitLab Webhook"] -->|"HMAC SHA-256 / X-Gitlab-Token"| Gate["review-gate 服务"]
+  Forgejo["GitHub / Forgejo / Gitea / GitLab Webhook"] -->|"HMAC SHA-256 / X-Gitlab-Token"| Gate["review-gate 服务"]
   Gate --> Code["Code Gate\n（三层智能 PR 审阅）"]
   Gate --> Release["Release Gate\n（生产发版体检与审批）"]
   Code --> Runner["可插拔 Runner\n（openai-compatible / command / agy / mock）"]
@@ -65,6 +65,7 @@ flowchart LR
 
 | Git 平台 | 最低 / 推荐版本 | 实测验证版本（真容器 E2E） | Webhook 鉴权 | 锁/解锁合并机制 | Release Gate 流水线追踪 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **GitHub** | REST API v3（`2022-11-28`）/ GitHub Actions | Mock E2E（`test/github.test.ts`）+ `review-gate ci` | HMAC SHA-256（`x-hub-signature-256`）或可选 `POLL_INTERVAL_SECONDS` | 正式 Review（`REQUEST_CHANGES` / `APPROVE`，自审 `422` 优雅降级）+ Commit Status（`warning`→`success`） | 原生 `/actions/runs?head_sha=` + `/jobs`（实时 `steps[]`）+ ETag `304` 缓存 + **302 安全 Job 日志查看器** |
 | **Forgejo** | v7+（Actions API 推荐 v10+） | Forgejo v16 / v17 | HMAC SHA-256（`x-forgejo-signature`） | 正式 Review（`REQUEST_CHANGES` / `APPROVED`）+ Commit Status | 原生 `/actions/runs` + `/actions/tasks` + `workflow_dispatch` |
 | **Gitea** | **v1.21+**（`workflow_dispatch` 需 v1.23+，`/actions/runs` 需 v1.24+） | **Gitea v1.22.6**（`gitea/gitea:1.22-rootless`） | HMAC SHA-256（`x-gitea-signature`） | 正式 Review（`REQUEST_CHANGES` / `APPROVED`）+ Commit Status | `/compare` 404 时自动走 `/git/commits/{sha}` 祖先回溯；`/actions/runs` 与 `/actions/tasks` 返回 `404` 自动优雅降级 |
 | **GitLab（CE / EE）** | **v15.7+**（REST API v4；旧版自动降级 `/changes`） | **GitLab CE v19.7.0**（`gitlab/gitlab-ce`） | 密钥头（`X-Gitlab-Token`，恒定时间比对） | **Resolvable Discussion** 可解决讨论线程（通过后自动 `resolved: true`，CE 免费版即可用）+ Commit Status（`failed` / `success`） | 原生 `/pipelines?sha=` + `/pipelines/:id/jobs` + `POST /pipeline` + 异步 `merge_commit_sha` 轮询 |
@@ -104,10 +105,23 @@ node bin/review-gate.ts demo
    ./dist/review-gate serve --env ./.env
    ```
 3. 在 Git 平台（仓库、群组或组织级）配置 **Webhook**：
+   - GitHub：`https://<your-host>/api/v1/webhooks/github/pr`（HMAC SHA-256 `WEBHOOK_SECRET`，事件：`Pull requests`，含 `synchronize`）。若无公网回调地址，可配置 `POLL_INTERVAL_SECONDS=60` 走定时轮询模式。
    - Forgejo：`https://<your-host>/api/v1/webhooks/forgejo/pr`（HMAC SHA-256 `WEBHOOK_SECRET`，事件：`Pull Request`、`Pull Request Synchronized`）
    - Gitea：`https://<your-host>/api/v1/webhooks/gitea/pr`（HMAC SHA-256 `WEBHOOK_SECRET`，事件：`Pull Request`）
    - GitLab：`https://<your-host>/api/v1/webhooks/gitlab/mr`（`Secret token = WEBHOOK_SECRET`，通过 `X-Gitlab-Token` 验签，事件：`Merge request events`；无 `oldrev` 的改标题/标签事件自动忽略）
    - 自动识别通用路径：`https://<your-host>/api/v1/webhooks/pr`
+
+## 无服务器 GitHub Actions 模式（`review-gate ci`）
+
+不想自托管服务器或暴露公网 Webhook？将 [`examples/github-actions-review-gate.yml`](./examples/github-actions-review-gate.yml) 复制到 `.github/workflows/review-gate.yml` 并配置 `LLM_API_KEY` Secret 即可开箱即用：
+
+- 自动从 PR 已有隐藏标记中恢复上一轮状态，在临时 Runner 中实现**无状态三层增量复审**（`carry_forward` / `incremental` / `full`）。
+- 通过 `::group::` / `::endgroup::` 折叠输出日志，在 PR Diff 上直接输出 `::error` / `::warning` 行级标注，并将可视化报告写入 `$GITHUB_STEP_SUMMARY`。
+- 指定 `--fail-on-blocker` 且结论为 `REQUEST_CHANGES` 时返回退出码 `1` 拦截合并。
+
+### 自托管控制台 GitHub Actions 日志查看器
+
+在 **Release Gate** 中，GitHub Actions Job 运行时展示实时 `steps[]` 步骤状态胶囊，并支持点击 **查看日志** 调用 `GET /api/v1/release/runs/:approvalId/jobs/:jobId/log`：拉取日志时使用 `redirect: 'manual'` 处理 `302` 跳转到 Azure Blob SAS URL（严禁透传 `Authorization`）、自动剥离 ANSI 控制符、脱敏密钥，并高亮及一键跳转到 `##[error]` 错误行。
 4. 在目标分支启用分支保护（Branch Protection）：
    - Forgejo / Gitea：设置必需状态检查 `Review Gate`（或 `COMMIT_STATUS_CONTEXT`），启用 `AUTO_REQUEST_CHANGES=true` 时同步开启“拒绝审查时阻止合并”。
    - GitLab：开启 *Pipelines must succeed*（校验 `Review Gate` Commit Status）与 *All threads must be resolved*（GitLab CE/EE 均支持通过可解决讨论线程锁/解锁合入）。
@@ -221,6 +235,7 @@ https://pr-review.example.com {
 ```text
 review-gate serve          [--port <n>] [--host <h>] [--env <file>] [--data-dir <dir>]
 review-gate demo           [--port <n>] [--host <h>] [--data-dir <dir>]
+review-gate ci             [--repo <o/r>] [--pr <num>] [--mode auto|incremental|full] [--dry-run] [--fail-on-blocker] [--no-annotations] [--no-summary]
 review-gate list-open      [--org <org>] [--repos r1,r2]
 review-gate fetch          --repo <owner/repo|group/sub/project|url> [--pr <num>] [--provider forgejo|gitea|gitlab|github]
 review-gate fetch-delta    --repo <owner/repo|group/sub/project|url> --base <sha> --head <sha>
